@@ -990,6 +990,90 @@ window.__ModuleLoader__.load({
 		injectStyles();
 
 		/* ---------------------------------------------------------------
+		   Hide doc-vault Sessions from the sidebar
+		   The Host owns the article ↔ Session map; the sidebar rows carry
+		   `data-row-key="session:<id>"`, so the Client only has to shadow the
+		   rows it owns. A Workspace whose members are all doc-vault Sessions is
+		   hidden as a group, leaving the rest of the sidebar untouched.
+		   --------------------------------------------------------------- */
+
+		const SIDEBAR_HIDE_ID = "doc-vault-sidebar-hide";
+		const SAFE_ID = /^[A-Za-z0-9_-]+$/;
+
+		function applySidebarHiding(payload) {
+			if (!document || !document.head) return;
+			let style = document.getElementById(SIDEBAR_HIDE_ID);
+			if (!style) {
+				style = document.createElement("style");
+				style.id = SIDEBAR_HIDE_ID;
+				document.head.appendChild(style);
+			}
+			const rules = [];
+			const sessions = (payload && payload.sessions) || [];
+			for (const id of sessions) {
+				if (!SAFE_ID.test(String(id))) continue;
+				rules.push('[data-row-key="session:' + id + '"]{display:none!important}');
+			}
+			const workspaces = (payload && payload.workspaces) || [];
+			for (const id of workspaces) {
+				if (!SAFE_ID.test(String(id))) continue;
+				rules.push('[data-row-key="workspace:' + id + '"]{display:none!important}');
+				rules.push('div:has(> [data-row-key="workspace:' + id + '"]){display:none!important}');
+			}
+			style.textContent = rules.join("\n");
+		}
+
+		async function refreshSidebarHiding() {
+			try {
+				const res = await fetch(API + "/sidebar", {
+					credentials: "same-origin",
+					headers: { accept: "application/json" },
+				});
+				if (!res.ok) return;
+				applySidebarHiding(await res.json());
+			} catch (e) {
+				/* the sidebar simply keeps its default rows */
+			}
+		}
+
+		/** Search results are rebuilt on every keystroke and carry no id. */
+		function hideDocSearchResults(root) {
+			const host = root || document;
+			if (!host || !host.querySelectorAll) return;
+			const rows = host.querySelectorAll('[class*="searchResultRow"]');
+			for (const row of rows) {
+				const title = row.querySelector('[class*="searchResultTitle"]');
+				const text = title && title.textContent ? title.textContent.trim() : "";
+				if (text.startsWith("文档站 ·") || text.startsWith("文档站 ")) row.style.display = "none";
+			}
+		}
+
+		function installSidebarHiding() {
+			void refreshSidebarHiding();
+			const timer = window.setInterval(() => void refreshSidebarHiding(), 12000);
+			const onFocus = () => void refreshSidebarHiding();
+			window.addEventListener("focus", onFocus);
+			let observeTimer = 0;
+			const observer = new MutationObserver(() => {
+				if (observeTimer) return;
+				observeTimer = setTimeout(() => {
+					observeTimer = 0;
+					// Only the search surface needs this; a busy chat must not pay for it.
+					if (document.querySelector('[class*="searchResultRow"]')) hideDocSearchResults(document);
+				}, 160);
+			});
+			if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+			return () => {
+				window.clearInterval(timer);
+				window.removeEventListener("focus", onFocus);
+				if (observeTimer) clearTimeout(observeTimer);
+				observer.disconnect();
+				const style = document.getElementById(SIDEBAR_HIDE_ID);
+				if (style) style.remove();
+			};
+		}
+
+		/* ---------------------------------------------------------------
 		   Sidebar icon
 		   --------------------------------------------------------------- */
 
@@ -2168,103 +2252,166 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function ExplainDialog(props) {
-			const { text, section, docTitle, context, t, onClose, assistant, assistantLabel } = props;
-			const [answer, setAnswer] = useState("");
-			const [error, setError] = useState("");
-			const [status, setStatus] = useState("loading");
+		/** Reusable model picker for the reading dialogs. */
+		function ModelSelect(props) {
+			const { assistant, modelCatalog, assistantLabel, disabled, t, onAssistantChange } = props;
+			const modelValue = assistantKey(assistant);
+			const groups = [];
+			let found = false;
+			for (const provider of (modelCatalog && modelCatalog.providers) || []) {
+				const options = (provider.models || []).map((entry) => {
+					const value = provider.id + "|" + entry.id;
+					if (value === modelValue) found = true;
+					return h("option", { key: value, value }, entry.name || entry.id);
+				});
+				if (options.length) {
+					groups.push(h("optgroup", { key: provider.id, label: provider.name || provider.id }, options));
+				}
+			}
+			if (assistant && !found) {
+				groups.unshift(
+					h("option", { key: modelValue, value: modelValue }, assistantLabel || assistant.model)
+				);
+			}
+			return h(
+				"select",
+				{
+					className: "kb-model-select",
+					"aria-label": t("model"),
+					value: modelValue,
+					disabled: disabled || !groups.length,
+					title: assistantLabel || (assistant ? assistant.model : ""),
+					onChange: (event) => {
+						const value = String(event.target.value);
+						const cut = value.indexOf("|");
+						if (cut < 0) return;
+						const provider = value.slice(0, cut);
+						const model = value.slice(cut + 1);
+						if (provider && model && onAssistantChange) onAssistantChange({ provider, model });
+					},
+				},
+				groups.length ? groups : h("option", { value: "" }, t("modelLoading"))
+			);
+		}
+
+		/**
+		 * 划词阅读会话：解释和追问共用一个弹窗，每一轮都写进这篇文章的
+		 * Session。回答结束后输入框还在，可以接着追问；关掉再打开也能继续
+		 * 这篇文章的上下文。
+		 */
+		function ReadingDialog(props) {
+			const {
+				mode,
+				text,
+				section,
+				docTitle,
+				context,
+				path,
+				t,
+				onClose,
+				assistant,
+				assistantLabel,
+				modelCatalog,
+				onAssistantChange,
+			} = props;
+			const [turns, setTurns] = useState([]);
+			const [question, setQuestion] = useState("");
+			// An explain dialog starts generating immediately, so the follow-up
+			// composer must not flash before the first answer arrives.
+			const [busy, setBusy] = useState(mode === "explain");
 			const [copied, setCopied] = useState(false);
-			const [attempt, setAttempt] = useState(0);
+			const transcriptRef = useRef(null);
+			const abortRef = useRef(null);
 			const answerRef = useRef("");
+			const rafRef = useRef(0);
+			const aliveRef = useRef(true);
+			const busyRef = useRef(false);
+			const startedRef = useRef(false);
 			const copyTimer = useRef(0);
-			const bodyRef = useRef(null);
+			const turnSeq = useRef(0);
 
 			useEffect(() => {
-				answerRef.current = "";
-				setAnswer("");
-				setError("");
-				setStatus("loading");
-				let alive = true;
+				aliveRef.current = true;
+				return () => {
+					aliveRef.current = false;
+					if (abortRef.current) abortRef.current.abort();
+					if (rafRef.current) cancelAnimationFrame(rafRef.current);
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+				};
+			}, []);
+
+			const updateTurn = useRef((id, patch) => {
+				if (!aliveRef.current) return;
+				setTurns((prev) => prev.map((turn) => (turn.id === id ? { ...turn, ...patch } : turn)));
+			}).current;
+
+			const streamTurn = async (turnId, asked, kind) => {
 				let raf = 0;
 				let sawDone = false;
 				const controller = new AbortController();
-				const flush = () => {
-					raf = 0;
-					if (alive) setAnswer(answerRef.current);
-				};
+				abortRef.current = controller;
+				answerRef.current = "";
 				const schedule = () => {
-					if (!raf) raf = requestAnimationFrame(flush);
+					if (raf) return;
+					raf = requestAnimationFrame(() => {
+						raf = 0;
+						updateTurn(turnId, { answer: answerRef.current });
+					});
 				};
-				const consume = (payload) => {
-					if (!payload) return;
-					if (typeof payload.delta === "string") {
-						answerRef.current += payload.delta;
-						schedule();
-					} else if (payload.error) {
-						throw new Error(payload.error);
+				try {
+					const res = await fetch(API + (kind === "explain" ? "/explain" : "/ask"), {
+						method: "POST",
+						credentials: "same-origin",
+						headers: {
+							accept: "text/event-stream",
+							"content-type": "application/json",
+							"x-mdb-write": "1",
+						},
+						body: JSON.stringify({
+							path: path || "",
+							mode: kind,
+							text,
+							section,
+							docTitle,
+							context,
+							question: asked,
+							provider: assistant ? assistant.provider : "",
+							model: assistant ? assistant.model : "",
+						}),
+						signal: controller.signal,
+					});
+					if (!res.ok) {
+						const body = await res.json().catch(() => ({}));
+						throw new Error(body.error || "HTTP " + res.status);
 					}
-				};
-				(async () => {
-					try {
-						const res = await fetch(API + "/explain", {
-							method: "POST",
-							credentials: "same-origin",
-							headers: {
-								accept: "text/event-stream",
-								"content-type": "application/json",
-								"x-mdb-write": "1",
-							},
-							body: JSON.stringify({
-								text,
-								section,
-								docTitle,
-								context,
-								provider: assistant ? assistant.provider : "",
-								model: assistant ? assistant.model : "",
-							}),
-							signal: controller.signal,
-						});
-						if (!res.ok) {
-							const body = await res.json().catch(() => ({}));
-							throw new Error(body.error || "HTTP " + res.status);
+					// The first reading turn may have just created the Session.
+					void refreshSidebarHiding();
+					if (!res.body) throw new Error("当前浏览器不支持流式读取");
+					const reader = res.body.getReader();
+					const decoder = new TextDecoder();
+					let buffer = "";
+					let done = false;
+					const consume = (payload) => {
+						if (!payload) return;
+						if (payload.error) throw new Error(payload.error);
+						if (typeof payload.delta === "string") {
+							answerRef.current += payload.delta;
+							schedule();
 						}
-						if (!res.body) throw new Error("当前浏览器不支持流式读取");
-						const reader = res.body.getReader();
-						const decoder = new TextDecoder();
-						let buffer = "";
-						let done = false;
-						while (!done) {
-							const part = await reader.read();
-							if (part.done) break;
-							buffer += decoder.decode(part.value, { stream: true });
-							let cut = buffer.indexOf("\n\n");
-							while (cut >= 0) {
-								const frame = buffer.slice(0, cut);
-								buffer = buffer.slice(cut + 2);
-								for (const line of frame.split("\n")) {
-									if (!line.startsWith("data:")) continue;
-									const raw = line.slice(5).trim();
-									if (!raw) continue;
-									let payload;
-									try {
-										payload = JSON.parse(raw);
-									} catch (e) {
-										continue;
-									}
-									if (payload.done) {
-										done = true;
-										sawDone = true;
-										break;
-									}
-									consume(payload);
-								}
-								if (done) break;
-								cut = buffer.indexOf("\n\n");
-							}
+						if (payload.done) {
+							sawDone = true;
+							done = true;
 						}
-						buffer += decoder.decode();
-						if (!done && buffer.trim()) {
-							for (const line of buffer.split("\n")) {
+					};
+					while (!done) {
+						const part = await reader.read();
+						if (part.done) break;
+						buffer += decoder.decode(part.value, { stream: true });
+						let cut = buffer.indexOf("\n\n");
+						while (cut >= 0) {
+							const frame = buffer.slice(0, cut);
+							buffer = buffer.slice(cut + 2);
+							for (const line of frame.split("\n")) {
 								if (!line.startsWith("data:")) continue;
 								const raw = line.slice(5).trim();
 								if (!raw) continue;
@@ -2274,56 +2421,101 @@ window.__ModuleLoader__.load({
 								} catch (e) {
 									continue;
 								}
-								if (payload.done) {
-									sawDone = true;
-									break;
-								}
 								consume(payload);
 							}
-						}
-						if (alive) {
-							setAnswer(answerRef.current);
-							if (!sawDone && !controller.signal.aborted) {
-								setError(t("explainInterrupted"));
-								setStatus("error");
-							} else {
-								setStatus("done");
-							}
-						}
-					} catch (e) {
-						if (alive && !controller.signal.aborted) {
-							setError(e && e.message ? e.message : String(e));
-							setStatus("error");
+							cut = buffer.indexOf("\n\n");
 						}
 					}
-				})();
-				return () => {
-					alive = false;
-					controller.abort();
+					buffer += decoder.decode();
+					if (!done && buffer.trim()) {
+						for (const line of buffer.split("\n")) {
+							if (!line.startsWith("data:")) continue;
+							const raw = line.slice(5).trim();
+							if (!raw) continue;
+							let payload;
+							try {
+								payload = JSON.parse(raw);
+							} catch (e) {
+								continue;
+							}
+							consume(payload);
+						}
+					}
+					if (!sawDone && !controller.signal.aborted) throw new Error(t("askInterrupted"));
+					if (raf) {
+						cancelAnimationFrame(raf);
+						raf = 0;
+					}
+					updateTurn(turnId, { answer: answerRef.current, status: "done" });
+				} catch (e) {
+					if (!controller.signal.aborted) {
+						updateTurn(turnId, {
+							status: "error",
+							error: e && e.message ? e.message : String(e),
+						});
+					}
+				} finally {
 					if (raf) cancelAnimationFrame(raf);
-					if (copyTimer.current) clearTimeout(copyTimer.current);
-				};
-			}, [text, section, docTitle, context, attempt, assistant && assistant.provider, assistant && assistant.model]);
+					if (abortRef.current === controller) abortRef.current = null;
+					busyRef.current = false;
+					if (aliveRef.current) setBusy(false);
+				}
+			};
+
+			const startTurn = (asked, kind) => {
+				if (busyRef.current) return;
+				busyRef.current = true;
+				setBusy(true);
+				setQuestion("");
+				turnSeq.current += 1;
+				const id = "turn-" + turnSeq.current;
+				setTurns((prev) => [
+					...prev,
+					{
+						id,
+						kind,
+						asked,
+						question: kind === "explain" ? t("explainSelection") : asked,
+						answer: "",
+						status: "loading",
+						error: "",
+					},
+				]);
+				void streamTurn(id, asked, kind);
+			};
 
 			useEffect(() => {
-				const el = bodyRef.current;
-				if (!el) return;
-				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-				if (nearBottom) el.scrollTop = el.scrollHeight;
-			}, [answer, status]);
+				if (mode !== "explain" || startedRef.current) return;
+				startedRef.current = true;
+				startTurn("", "explain");
+			}, []);
 
-			const html = useMemo(() => {
-				try {
-					return PiMD.render(answer, { prefix: "kb-explain" });
-				} catch (e) {
-					return "";
-				}
-			}, [answer]);
+			useEffect(() => {
+				const el = transcriptRef.current;
+				if (!el) return;
+				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+				if (nearBottom) el.scrollTop = el.scrollHeight;
+			}, [turns]);
+
+			const submit = () => {
+				const asked = question.trim();
+				if (!asked || busyRef.current) return;
+				startTurn(asked, "ask");
+			};
+
+			const last = turns.length ? turns[turns.length - 1] : null;
+			const retry = () => {
+				if (!last || last.status !== "error" || busyRef.current) return;
+				setTurns((prev) => prev.filter((turn) => turn.id !== last.id));
+				startTurn(last.asked, last.kind);
+			};
+
+			const latestAnswer = turns.reduce((found, turn) => (turn.answer ? turn.answer : found), "");
 
 			const copy = async () => {
-				if (!answer) return;
+				if (!latestAnswer) return;
 				try {
-					await writeClipboard(answer);
+					await writeClipboard(latestAnswer);
 					setCopied(true);
 					if (copyTimer.current) clearTimeout(copyTimer.current);
 					copyTimer.current = setTimeout(() => setCopied(false), 1600);
@@ -2332,410 +2524,138 @@ window.__ModuleLoader__.load({
 				}
 			};
 
-			const empty = status === "done" && !answer.trim();
-			const canRetry = status === "error" || empty;
-			const body = [
-				answer
-					? h("div", {
-							key: "answer",
-							ref: bodyRef,
-							className: "kb-explain-body",
-							dangerouslySetInnerHTML: { __html: html },
-					  })
-					: null,
-				error ? h("div", { key: "error", className: "kb-banner" }, error) : null,
-				!answer && !error && !empty
-					? h(
-							"div",
-							{ key: "loading", className: "kb-loading" },
-							h("span", { className: "kb-spinner" }),
-							t("explainLoading")
-					  )
-					: null,
-				empty ? h("div", { key: "empty", className: "kb-revise-empty" }, t("explainEmpty")) : null,
-			];
-
-			const footer = [h("span", { key: "grow", className: "kb-grow" })];
-			if (assistant) {
-				footer.push(
-					h(
-						"span",
-						{
-							key: "model",
-							className: "kb-model-current",
-							title: assistant.provider + " / " + assistant.model,
-						},
-						t("model") + " " + (assistantLabel || assistant.model)
-					)
-				);
-			}
-			if (canRetry) {
-				footer.push(
-					h(
-						"button",
-						{ key: "retry", type: "button", className: "kb-btn", onClick: () => setAttempt((n) => n + 1) },
-						t("retry")
-					)
-				);
-			}
-			footer.push(
-				h(
-					"button",
-					{
-						key: "copy",
-						type: "button",
-						className: "kb-btn",
-						disabled: !answer,
-						onClick: () => void copy(),
-					},
-					copied ? t("explainCopied") : t("explainCopy")
-				),
-				h(
-					"button",
-					{
-						key: "close",
-						type: "button",
-						className: "kb-btn kb-btn-primary",
-						onClick: onClose,
-					},
-					t("close")
-				)
-			);
-
-			return h(
-				KbDialog,
-				{ title: t("explainTitle"), glyph: "✦", t, onClose, footer },
-				h(
-					"div",
-					{ className: "kb-explain" },
-					h("blockquote", { className: "kb-explain-quote" }, text),
-					body
-				)
-			);
-		}
-
-
-		/**
-		 * 划词追问: the reader asks their own question about a selection and
-		 * gets the answer in this panel, streamed like an explanation.
-		 */
-		function AskDialog(props) {
-			const { text, section, docTitle, context, t, onClose, assistant, assistantLabel } = props;
-			const [question, setQuestion] = useState("");
-			const [run, setRun] = useState(null);
-			const [answer, setAnswer] = useState("");
-			const [status, setStatus] = useState("idle");
-			const [error, setError] = useState("");
-			const [copied, setCopied] = useState(false);
-			const answerRef = useRef("");
-			const copyTimer = useRef(0);
-			const bodyRef = useRef(null);
-			const abortRef = useRef(null);
-
-			useEffect(() => {
-				return () => {
-					if (abortRef.current) abortRef.current.abort();
-					if (copyTimer.current) clearTimeout(copyTimer.current);
-				};
-			}, []);
-
-			useEffect(() => {
-				if (!run) return undefined;
-				answerRef.current = "";
-				setAnswer("");
-				setError("");
-				setStatus("loading");
-				let alive = true;
-				let raf = 0;
-				let sawDone = false;
-				const controller = new AbortController();
-				abortRef.current = controller;
-				const flush = () => {
-					raf = 0;
-					if (alive) setAnswer(answerRef.current);
-				};
-				const schedule = () => {
-					if (!raf) raf = requestAnimationFrame(flush);
-				};
-				const consume = (payload) => {
-					if (!payload) return;
-					if (typeof payload.delta === "string") {
-						answerRef.current += payload.delta;
-						schedule();
-					} else if (payload.error) {
-						throw new Error(payload.error);
-					}
-				};
-				(async () => {
-					try {
-						const res = await fetch(API + "/ask", {
-							method: "POST",
-							credentials: "same-origin",
-							headers: {
-								accept: "text/event-stream",
-								"content-type": "application/json",
-								"x-mdb-write": "1",
-							},
-							body: JSON.stringify({
-								text,
-								section,
-								docTitle,
-								context,
-								question: run.question,
-								provider: assistant ? assistant.provider : "",
-								model: assistant ? assistant.model : "",
-							}),
-							signal: controller.signal,
-						});
-						if (!res.ok) {
-							const body = await res.json().catch(() => ({}));
-							throw new Error(body.error || "HTTP " + res.status);
-						}
-						if (!res.body) throw new Error("当前浏览器不支持流式读取");
-						const reader = res.body.getReader();
-						const decoder = new TextDecoder();
-						let buffer = "";
-						let done = false;
-						while (!done) {
-							const part = await reader.read();
-							if (part.done) break;
-							buffer += decoder.decode(part.value, { stream: true });
-							let cut = buffer.indexOf("\n\n");
-							while (cut >= 0) {
-								const frame = buffer.slice(0, cut);
-								buffer = buffer.slice(cut + 2);
-								for (const line of frame.split("\n")) {
-									if (!line.startsWith("data:")) continue;
-									const raw = line.slice(5).trim();
-									if (!raw) continue;
-									let payload;
-									try {
-										payload = JSON.parse(raw);
-									} catch (e) {
-										continue;
-									}
-									if (payload.done) {
-										sawDone = true;
-										break;
-									}
-									consume(payload);
-								}
-								cut = buffer.indexOf("\n\n");
-							}
-						}
-						buffer += decoder.decode();
-						if (!done && buffer.trim()) {
-							for (const line of buffer.split("\n")) {
-								if (!line.startsWith("data:")) continue;
-								const raw = line.slice(5).trim();
-								if (!raw) continue;
-								let payload;
-								try {
-									payload = JSON.parse(raw);
-								} catch (e) {
-									continue;
-								}
-								if (payload.done) {
-									sawDone = true;
-									break;
-								}
-								consume(payload);
-							}
-						}
-						if (alive) {
-							setAnswer(answerRef.current);
-							if (!sawDone && !controller.signal.aborted) {
-								setError(t("askInterrupted"));
-								setStatus("error");
-							} else {
-								setStatus("done");
-							}
-						}
-					} catch (e) {
-						if (alive && !controller.signal.aborted) {
-							setError(e && e.message ? e.message : String(e));
-							setStatus("error");
-						}
-					}
-				})();
-				return () => {
-					alive = false;
-					controller.abort();
-					if (raf) cancelAnimationFrame(raf);
-				};
-			}, [run, text, section, docTitle, context, assistant && assistant.provider, assistant && assistant.model]);
-
-			useEffect(() => {
-				const el = bodyRef.current;
-				if (!el) return;
-				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-				if (nearBottom) el.scrollTop = el.scrollHeight;
-			}, [answer, status]);
-
-			const html = useMemo(() => {
-				if (!answer) return "";
+			const renderAnswer = (answer) => {
 				try {
 					return PiMD.render(answer, { prefix: "kb-ask" });
 				} catch (e) {
 					return "";
 				}
-			}, [answer]);
-
-			const copy = async () => {
-				if (!answer) return;
-				try {
-					await writeClipboard(answer);
-					setCopied(true);
-					if (copyTimer.current) clearTimeout(copyTimer.current);
-					copyTimer.current = setTimeout(() => setCopied(false), 1600);
-				} catch (e) {
-					/* the button simply stays uncopied */
-				}
 			};
 
-			const submit = () => {
-				const asked = question.trim();
-				if (!asked || status === "loading") return;
-				setRun({ question: asked, at: Date.now() });
-			};
-
-			const retry = () => {
-				if (!run) return;
-				setRun({ question: run.question, at: Date.now() });
-			};
-
-			const busy = status === "loading";
-			const empty = status === "done" && !answer.trim();
-			const canRetry = status === "error" || empty;
-
-			const body = [];
-			if (run) {
-				body.push(
-					h(
-						"div",
-						{ key: "question", className: "kb-ask-question" },
-						h("span", { className: "kb-ask-question-label" }, t("askQuestionLabel")),
-						h("span", { className: "kb-ask-question-text" }, run.question)
-					)
-				);
-			}
-			body.push(
-				answer
-					? h("div", {
-							key: "answer",
-							ref: bodyRef,
-							className: "kb-explain-body",
-							dangerouslySetInnerHTML: { __html: html },
-					  })
-					: null,
-				error ? h("div", { key: "error", className: "kb-banner" }, error) : null,
-				busy
-					? h(
-							"div",
-							{ key: "loading", className: "kb-loading" },
-							h("span", { className: "kb-spinner" }),
-							t("askLoading")
-					  )
-					: null,
-				empty ? h("div", { key: "empty", className: "kb-revise-empty" }, t("askEmpty")) : null
-			);
-
-			const footer = [];
-			if (status === "idle" || status === "error" || empty) {
-				footer.push(
-					h(
-						"div",
-						{ key: "field", className: "kb-ask-field" },
-						h("textarea", {
-							className: "kb-revise-input kb-ask-input",
-							rows: 2,
-							autoFocus: true,
-							value: question,
-							placeholder: t("askPlaceholder"),
-							disabled: busy,
-							onChange: (event) => setQuestion(event.target.value),
-							onKeyDown: (event) => {
-								if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-									event.preventDefault();
-									submit();
-								}
-							},
-						})
-					)
-				);
-			}
-			footer.push(h("span", { key: "grow", className: "kb-grow" }));
-			if (assistant) {
-				footer.push(
-					h(
-						"span",
-						{
-							key: "model",
-							className: "kb-model-current",
-							title: assistant.provider + " / " + assistant.model,
-						},
-						t("model") + " " + (assistantLabel || assistant.model)
-					)
-				);
-			}
-			if (canRetry && run) {
-				footer.push(
-					h(
-						"button",
-						{ key: "retry", type: "button", className: "kb-btn", onClick: retry },
-						t("retry")
-					)
-				);
-			}
-			if (answer) {
-				footer.push(
-					h(
-						"button",
-						{
-							key: "copy",
-							type: "button",
-							className: "kb-btn",
-							disabled: !answer,
-							onClick: () => void copy(),
-						},
-						copied ? t("explainCopied") : t("explainCopy")
-					)
-				);
-			}
-			footer.push(
+			const body = h(
+				"div",
+				{ className: "kb-explain kb-reading" },
+				h("blockquote", { className: "kb-explain-quote" }, text),
 				h(
-					"button",
-					{
-						key: "ask",
-						type: "button",
-						className: "kb-btn kb-btn-primary",
-						disabled: busy || !question.trim(),
-						onClick: submit,
-					},
-					busy ? t("askLoading") : t("askSubmit")
-				),
-				h(
-					"button",
-					{
-						key: "close",
-						type: "button",
-						className: "kb-btn",
-						onClick: onClose,
-					},
-					t("close")
+					"div",
+					{ className: "kb-reading-transcript", ref: transcriptRef },
+					turns.length
+						? turns.map((turn) =>
+								h(
+									"div",
+									{ key: turn.id, className: "kb-reading-turn", "data-status": turn.status },
+									h(
+										"div",
+										{ className: "kb-ask-question" },
+										h(
+											"span",
+											{ className: "kb-ask-question-label" },
+											turn.kind === "explain" ? t("explainLabel") : t("askQuestionLabel")
+										),
+										h("span", { className: "kb-ask-question-text" }, turn.question)
+									),
+									turn.answer
+										? h("div", {
+												className: "kb-explain-body",
+												dangerouslySetInnerHTML: { __html: renderAnswer(turn.answer) },
+										  })
+										: null,
+									turn.status === "loading"
+										? h(
+												"div",
+												{ className: "kb-loading" },
+												h("span", { className: "kb-spinner" }),
+												t("askLoading")
+										  )
+										: null,
+									turn.error ? h("div", { className: "kb-banner" }, turn.error) : null
+								)
+						  )
+						: h(
+								"div",
+								{ className: "kb-reading-empty" },
+								mode === "explain" ? t("explainStarting") : t("askStart")
+						  )
 				)
 			);
+
+			const compose = h(
+				"div",
+				{ className: "kb-reading-compose" },
+				h("textarea", {
+					className: "kb-revise-input kb-reading-input",
+					rows: 2,
+					value: question,
+					placeholder: mode === "explain" ? t("askFollowPlaceholder") : t("askPlaceholder"),
+					disabled: busy,
+					onChange: (event) => setQuestion(event.target.value),
+					onKeyDown: (event) => {
+						if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+							event.preventDefault();
+							submit();
+						}
+					},
+				}),
+				h(
+					"div",
+					{ className: "kb-reading-actions" },
+					h("span", { className: "kb-model-label" }, t("model")),
+					h(ModelSelect, {
+						assistant,
+						modelCatalog,
+						assistantLabel,
+						disabled: busy,
+						t,
+						onAssistantChange,
+					}),
+					h("span", { className: "kb-grow" }),
+					last && last.status === "error"
+						? h("button", { key: "retry", type: "button", className: "kb-btn", onClick: retry }, t("retry"))
+						: null,
+					latestAnswer
+						? h(
+								"button",
+								{ key: "copy", type: "button", className: "kb-btn", onClick: () => void copy() },
+								copied ? t("explainCopied") : t("explainCopy")
+						  )
+						: null,
+					h(
+						"button",
+						{
+							key: "ask",
+							type: "button",
+							className: "kb-btn kb-btn-primary",
+							disabled: busy || !question.trim(),
+							onClick: submit,
+						},
+						busy ? t("askLoading") : t("askSubmit")
+					),
+					h("button", { key: "close", type: "button", className: "kb-btn", onClick: onClose }, t("close"))
+				)
+			);
+			// The follow-up box belongs to a finished answer: keep it out of the
+			// way while the explanation or the next turn is still streaming.
+			const footer = busy ? null : compose;
 
 			return h(
 				KbDialog,
-				{ title: t("askTitle"), glyph: "❓", t, onClose, footer },
-				h(
-					"div",
-					{ className: "kb-explain kb-ask" },
-					h("blockquote", { className: "kb-explain-quote" }, text),
-					body
-				)
+				{
+					title: mode === "explain" ? t("explainTitle") : t("askTitle"),
+					glyph: mode === "explain" ? "✦" : "❓",
+					t,
+					onClose,
+					footer,
+				},
+				body
 			);
+		}
+
+		function ExplainDialog(props) {
+			return h(ReadingDialog, Object.assign({}, props, { mode: "explain" }));
+		}
+
+		function AskDialog(props) {
+			return h(ReadingDialog, Object.assign({}, props, { mode: "ask" }));
 		}
 		function ReviseDialog(props) {
 			const {
@@ -2749,10 +2669,14 @@ window.__ModuleLoader__.load({
 				selection,
 				initialInstruction,
 				onStarted,
+				onOpenSession,
 			} = props;
 			const [instruction, setInstruction] = useState(initialInstruction || "");
 			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState("");
+			const [history, setHistory] = useState(null);
+			const [historyBusy, setHistoryBusy] = useState(true);
+			const [historyError, setHistoryError] = useState("");
 			const aliveRef = useRef(true);
 
 			useEffect(() => {
@@ -2762,8 +2686,38 @@ window.__ModuleLoader__.load({
 				};
 			}, []);
 
+			// The article owns one Session; the dialog shows what already happened
+			// there (revisions, explanations, follow-up questions) before starting
+			// another turn in the same conversation.
+			useEffect(() => {
+				let alive = true;
+				setHistoryBusy(true);
+				api("/history?path=" + encodeURIComponent(doc.path))
+					.then((data) => {
+						if (!alive) return;
+						setHistory(data);
+						setHistoryError("");
+					})
+					.catch((e) => {
+						if (alive) setHistoryError(e && e.message ? e.message : String(e));
+					})
+					.finally(() => {
+						if (alive) setHistoryBusy(false);
+					});
+				return () => {
+					alive = false;
+				};
+			}, [doc.path]);
+
 			const close = () => {
 				if (!busy) onClose();
+			};
+
+			const openConversation = () => {
+				const id = history && history.sessionId ? history.sessionId : "";
+				if (!id || !onOpenSession || busy) return;
+				onOpenSession(id);
+				onClose();
 			};
 
 			const start = async () => {
@@ -2783,56 +2737,138 @@ window.__ModuleLoader__.load({
 						},
 					});
 					if (!aliveRef.current) return;
+					// A new revision may have created this article's Session.
+					void refreshSidebarHiding();
 					if (onStarted) onStarted(body);
 					onClose();
 				} catch (e) {
 					if (!aliveRef.current) return;
 					setError(e && e.message ? e.message : String(e));
 					setBusy(false);
+					// The fast path to the Session also covers a busy conversation.
+					if (e && e.sessionId && history) setHistory({ ...history, sessionId: e.sessionId });
 				}
 			};
 
-			const modelValue = assistantKey(assistant);
-			const modelGroups = [];
-			let modelFound = false;
-			for (const provider of (modelCatalog && modelCatalog.providers) || []) {
-				const options = (provider.models || []).map((entry) => {
-					const value = provider.id + "|" + entry.id;
-					if (value === modelValue) modelFound = true;
-					return h("option", { key: value, value }, entry.name || entry.id);
-				});
-				if (options.length) {
-					modelGroups.push(
-						h("optgroup", { key: provider.id, label: provider.name || provider.id }, options)
-					);
+			// The revision dialog is about editing; explanation turns have no
+			// reader-typed instruction and only add noise here.
+			const allHistoryItems = (history && history.items) || [];
+			const items = allHistoryItems.filter((item) => item.kind !== "explain");
+			const sessionId = history && history.sessionId ? history.sessionId : "";
+
+			const kindLabel = (kind) =>
+				kind === "create"
+					? t("historyCreate")
+					: kind === "explain"
+					? t("historyExplain")
+					: kind === "ask"
+					? t("historyAsk")
+					: t("historyRevise");
+			const renderAnswer = (answer) => {
+				try {
+					return PiMD.render(answer, { prefix: "kb-ask" });
+				} catch (e) {
+					return "";
 				}
-			}
-			if (assistant && !modelFound) {
-				modelGroups.unshift(
-					h("option", { key: modelValue, value: modelValue }, assistantLabel || assistant.model)
-				);
-			}
-			const modelSelect = h(
-				"select",
-				{
-					key: "model-select",
-					className: "kb-model-select",
-					"aria-label": t("model"),
-					value: modelValue,
-					disabled: busy || !modelGroups.length,
-					title: assistantLabel || (assistant ? assistant.model : ""),
-					onChange: (event) => {
-						const value = String(event.target.value);
-						const cut = value.indexOf("|");
-						if (cut < 0) return;
-						const provider = value.slice(0, cut);
-						const model = value.slice(cut + 1);
-						if (provider && model && onAssistantChange) onAssistantChange({ provider, model });
-					},
-				},
-				modelGroups.length
-					? modelGroups
-					: h("option", { value: "" }, t("modelLoading"))
+			};
+
+			const historySection = h(
+				"div",
+				{ className: "kb-revise-history" },
+				h(
+					"div",
+					{ className: "kb-revise-history-head" },
+					h("span", { className: "kb-revise-history-title" }, t("historyTitle")),
+					items.length ? h("span", { className: "kb-revise-history-count" }, " · " + items.length) : null,
+					h("span", { className: "kb-grow" }),
+					sessionId
+						? h(
+								"button",
+								{
+									type: "button",
+									className: "kb-btn kb-btn-small",
+									disabled: busy,
+									title: t("historyOpenSessionHint"),
+									onClick: openConversation,
+								},
+								t("historyOpenSession")
+						  )
+						: null
+				),
+				historyBusy ? h("div", { className: "kb-revise-history-hint" }, t("loading")) : null,
+				historyError ? h("div", { className: "kb-banner" }, historyError) : null,
+				!historyBusy && !historyError
+					? items.length
+						? h(
+								"div",
+								{ className: "kb-revise-history-list" },
+								items.map((item, index) =>
+									h(
+										"details",
+										{
+											key: item.id,
+											className: "kb-revise-history-item",
+											open:
+												index === items.length - 1 && item.status === "running"
+													? true
+													: undefined,
+										},
+										h(
+											"summary",
+											{ className: "kb-revise-history-summary" },
+											h(
+												"span",
+												{ className: "kb-history-kind", "data-kind": item.kind },
+												kindLabel(item.kind)
+											),
+											h(
+												"span",
+												{ className: "kb-history-prompt" },
+												item.prompt || kindLabel(item.kind)
+											),
+											h(
+												"span",
+												{ className: "kb-history-when" },
+												workTimeLabel(item.at, t)
+											),
+											h(
+												"span",
+												{ className: "kb-history-status", "data-status": item.status },
+												item.status === "running"
+													? t("historyRunning")
+													: item.status === "failed"
+													? t("workFailed")
+													: t("workDone")
+											)
+										),
+										item.error
+											? h("div", { className: "kb-history-error" }, item.error)
+											: null,
+										item.answer
+											? h("div", {
+													className: "kb-explain-body kb-history-answer",
+													dangerouslySetInnerHTML: { __html: renderAnswer(item.answer) },
+											  })
+											: h(
+													"div",
+													{ className: "kb-history-empty" },
+													item.status === "running"
+														? t("historyRunningHint")
+														: t("historyNoAnswer")
+											  )
+									)
+								)
+						  )
+						: h(
+								"div",
+								{ className: "kb-revise-history-hint" },
+								sessionId
+									? allHistoryItems.length
+										? t("historyNoRevise")
+										: t("historyEmpty")
+									: t("historyNoSession")
+						  )
+					: null
 			);
 
 			const body = h(
@@ -2846,10 +2882,11 @@ window.__ModuleLoader__.load({
 							h("blockquote", { className: "kb-explain-quote kb-revise-selection" }, selection)
 					  )
 					: null,
+				historySection,
 				h("textarea", {
 					className: "kb-revise-input",
 					value: instruction,
-					rows: 6,
+					rows: 5,
 					autoFocus: true,
 					placeholder: t("revisePlaceholder"),
 					disabled: busy,
@@ -2871,7 +2908,15 @@ window.__ModuleLoader__.load({
 				h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: close, disabled: busy }, t("cancel")),
 				h("span", { key: "grow", className: "kb-grow" }),
 				h("span", { key: "model-label", className: "kb-model-label" }, t("model")),
-				modelSelect,
+				h(ModelSelect, {
+					key: "model",
+					assistant,
+					modelCatalog,
+					assistantLabel,
+					disabled: busy,
+					t,
+					onAssistantChange,
+				}),
 				h(
 					"button",
 					{
@@ -3214,12 +3259,13 @@ window.__ModuleLoader__.load({
 			const [newDocOpen, setNewDocOpen] = useState(false);
 			const [assistant, setAssistant] = useState(() => readStoredAssistant());
 			const [modelCatalog, setModelCatalog] = useState(null);
-			// The work drawer: one row per document-site job, each backed by its
-			// own Session, so leaving the page never loses the conversation.
+			// The work drawer: one row per document-site job. Jobs of the same
+			// article share its Session, so a row opens the article's conversation.
 			const [workOpen, setWorkOpen] = useState(false);
 			const [workJobs, setWorkJobs] = useState(null);
 			const [workBusy, setWorkBusy] = useState(false);
 			const [workError, setWorkError] = useState("");
+			const [workQuery, setWorkQuery] = useState("");
 			// The row a just-started job owns, so the drawer can point at it.
 			const [workFocus, setWorkFocus] = useState(null);
 			const workListRef = useRef(null);
@@ -3276,6 +3322,47 @@ window.__ModuleLoader__.load({
 			}, [loadWork]);
 
 			const runningWork = (workJobs || []).filter((job) => job.status === "running").length;
+			const shownWork = useMemo(() => {
+				const list = workJobs || [];
+				const query = workQuery.trim().toLowerCase();
+				if (!query) return list;
+				return list.filter((job) =>
+					[job.title, job.path, job.docRel, job.kind]
+						.filter(Boolean)
+						.join(" ")
+						.toLowerCase()
+						.includes(query)
+				);
+			}, [workJobs, workQuery]);
+
+			// One article is one Session, so every revision of that article shares
+			// one row; an unbound create job keeps its own row until it is bound.
+			const workGroups = useMemo(() => {
+				const groups = new Map();
+				for (const job of shownWork) {
+					const key =
+						job.docRel ||
+						(job.kind === "revise" && job.path ? job.path : "") ||
+						job.sessionId ||
+						job.id;
+					let group = groups.get(key);
+					if (!group) {
+						group = {
+							key,
+							sessionId: job.sessionId,
+							jobs: [],
+							latest: job,
+							running: false,
+							failed: false,
+						};
+						groups.set(key, group);
+					}
+					group.jobs.push(job);
+					if (job.status === "running") group.running = true;
+					if (job.status === "failed") group.failed = true;
+				}
+				return [...groups.values()];
+			}, [shownWork]);
 
 			useEffect(() => {
 				if (!workOpen && runningWork === 0) return undefined;
@@ -3641,6 +3728,9 @@ window.__ModuleLoader__.load({
 							0,
 							12000
 						),
+						// The reading turns belong to this article's Session.
+						path: doc.path,
+						docTitle: currentDocTitle,
 					});
 				},
 				[shownMode, doc, activeSection, currentDocTitle]
@@ -4452,6 +4542,14 @@ window.__ModuleLoader__.load({
 									)
 								),
 								h("div", { className: "kb-work-hint" }, t("workHint")),
+								h("input", {
+									className: "kb-work-search",
+									type: "search",
+									value: workQuery,
+									placeholder: t("workSearchPlaceholder"),
+									"aria-label": t("workSearchPlaceholder"),
+									onChange: (event) => setWorkQuery(event.target.value),
+								}),
 								workFocus && workFocus.id
 									? h("div", { className: "kb-work-fresh" }, t("workStartedHint"))
 									: null,
@@ -4461,70 +4559,89 @@ window.__ModuleLoader__.load({
 									{ className: "kb-work-list", ref: workListRef },
 									workJobs === null && !workError
 										? h("div", { className: "kb-work-empty" }, t("workLoading"))
-										: workJobs.length
-										? workJobs.map((job) =>
-												h(
-													"button",
-													{
-														key: job.id,
-														type: "button",
-														className: "kb-work-row",
-														"data-job": job.id,
-														"data-hot": workFocus && workFocus.id === job.id ? "1" : undefined,
-														title: job.error || t("workSessionLink"),
-														onClick: () => {
-															closeWork();
-															if (openSession) openSession(job.sessionId);
-														},
+										: shownWork.length
+										? workGroups.map((group) => {
+											const job = group.latest;
+											const focusInGroup =
+												workFocus && group.jobs.some((entry) => entry.id === workFocus.id);
+											const status = group.running
+												? "running"
+												: group.failed
+												? "failed"
+												: "done";
+											return h(
+												"button",
+												{
+													key: group.key,
+													type: "button",
+													className: "kb-work-row",
+													"data-job": job.id,
+													"data-hot": focusInGroup ? "1" : undefined,
+													title: job.error || t("workSessionLink"),
+													onClick: () => {
+														closeWork();
+														if (openSession) openSession(job.sessionId);
 													},
+												},
+												h(
+													"span",
+													{ className: "kb-work-row-head" },
 													h(
 														"span",
-														{ className: "kb-work-row-head" },
-														h(
-															"span",
-															{ className: "kb-work-kind", "data-kind": job.kind },
-															job.kind === "create" ? t("workNewDoc") : t("workRevise")
-														),
-														workFocus && workFocus.id === job.id
-															? h("span", { className: "kb-work-fresh-tag" }, t("workNewTag"))
-															: null,
-														h(
-															"span",
-															{ className: "kb-work-status", "data-status": job.status },
-															job.status === "running"
-																? t("workRunning")
-																: job.status === "done"
-																? t("workDone")
-																: t("workFailed")
-														)
+														{ className: "kb-work-kind", "data-kind": job.kind },
+														job.kind === "create" ? t("workNewDoc") : t("workRevise")
 													),
+													focusInGroup
+														? h("span", { className: "kb-work-fresh-tag" }, t("workNewTag"))
+														: null,
+													group.jobs.length > 1
+														? h(
+																"span",
+																{ className: "kb-work-count" },
+																"×" + group.jobs.length
+														  )
+														: null,
 													h(
 														"span",
-														{ className: "kb-work-name" },
-														job.title || job.path || job.id
-													),
+														{ className: "kb-work-status", "data-status": status },
+														status === "running"
+															? t("workRunning")
+															: status === "done"
+															? t("workDone")
+															: t("workFailed")
+													)
+												),
+												h(
+													"span",
+													{ className: "kb-work-name" },
+													job.title || job.path || job.id
+												),
+												h(
+													"span",
+													{ className: "kb-work-meta" },
+													job.path ? h("span", { className: "kb-work-path" }, job.path) : null,
+													job.tokens && job.tokens.total
+														? h(
+																"span",
+																{
+																	className: "kb-work-tokens",
+																	title: t("workTokensHint")
+																		.replace("{in}", formatTokenCount(job.tokens.input))
+																		.replace("{out}", formatTokenCount(job.tokens.output))
+																		.replace("{cache}", formatTokenCount(job.tokens.cache || 0)),
+																},
+																t("workTokens").replace("{n}", formatTokenCount(job.tokens.total))
+														  )
+														: null,
 													h(
 														"span",
-														{ className: "kb-work-meta" },
-														job.path ? h("span", { className: "kb-work-path" }, job.path) : null,
-														job.tokens && job.tokens.total
-															? h(
-																	"span",
-																	{
-																		className: "kb-work-tokens",
-																		title: t("workTokensHint")
-																			.replace("{in}", formatTokenCount(job.tokens.input))
-																			.replace("{out}", formatTokenCount(job.tokens.output))
-																			.replace("{cache}", formatTokenCount(job.tokens.cache || 0)),
-																	},
-																	t("workTokens").replace("{n}", formatTokenCount(job.tokens.total))
-															  )
-															: null,
-														h("span", { className: "kb-work-when" }, workTimeLabel(job.updatedAt || job.createdAt, t))
+														{ className: "kb-work-when" },
+														workTimeLabel(job.updatedAt || job.createdAt, t)
 													)
 												)
-										)
-										: h("div", { className: "kb-work-empty" }, t("workEmpty"))
+											);
+									  })
+: h("div", { className: "kb-work-empty" }, workQuery.trim() ? t("workNoMatch") : t("workEmpty"))
 								)
 							)
 					  )
@@ -4618,9 +4735,13 @@ window.__ModuleLoader__.load({
 							text: explainTarget.text,
 							section: explainTarget.section,
 							context: explainTarget.context,
+							docTitle: explainTarget.docTitle,
+							path: explainTarget.path,
 							t,
 							assistant,
 							assistantLabel,
+							modelCatalog,
+							onAssistantChange: chooseAssistant,
 							onClose: () => setExplainTarget(null),
 					  })
 					: null,
@@ -4629,9 +4750,13 @@ window.__ModuleLoader__.load({
 							text: askTarget.text,
 							section: askTarget.section,
 							context: askTarget.context,
+							docTitle: askTarget.docTitle,
+							path: askTarget.path,
 							t,
 							assistant,
 							assistantLabel,
+							modelCatalog,
+							onAssistantChange: chooseAssistant,
 							onClose: () => setAskTarget(null),
 					  })
 					: null,
@@ -4657,6 +4782,7 @@ window.__ModuleLoader__.load({
 							initialInstruction: reviseSeed.instruction,
 							onStarted: handleWorkStarted,
 							onAssistantChange: chooseAssistant,
+							onOpenSession: openSession,
 							onClose: () => setReviseOpen(false),
 					  })
 					: null,
@@ -4831,6 +4957,23 @@ window.__ModuleLoader__.load({
 				model: "模型",
 				modelLoading: "加载模型…",
 				explainTitle: "解释选中内容",
+				explainLabel: "解释",
+				explainSelection: "解释选中的内容",
+				explainStarting: "正在准备解释…",
+				askFollowPlaceholder: "继续追问这篇文章…",
+				historyTitle: "会话历史",
+				historyOpenSession: "打开会话",
+				historyOpenSessionHint: "这篇文章的修订、解释和追问都在同一个会话里",
+				historyEmpty: "这个会话里还没有记录。",
+				historyNoSession: "还没有会话；第一次修订、解释或追问会创建它。",
+				historyCreate: "新建",
+				historyRevise: "修订",
+				historyExplain: "解释",
+				historyAsk: "追问",
+				historyRunning: "进行中",
+				historyRunningHint: "正在回答；完成后会显示在这里。",
+				historyNoAnswer: "这一轮还没有回答内容。",
+				historyNoRevise: "这篇文章还没有修订记录。",
 				ask: "追问",
 				askTitle: "追问选中的内容",
 				askQuestionLabel: "你的问题",
@@ -4838,6 +4981,7 @@ window.__ModuleLoader__.load({
 				askSubmit: "提问",
 				askLoading: "正在回答…",
 				askEmpty: "模型没有返回内容。",
+				askStart: "写下一个问题；回答会留在这篇文章的会话里，之后可以接着追问。",
 				askInterrupted: "回答中断，已保留收到的部分。",
 				explainLoading: "正在解释…",
 				explainEmpty: "模型没有返回解释内容。",
@@ -4858,7 +5002,7 @@ window.__ModuleLoader__.load({
 				reviseStart: "开始修订",
 				reviseStarting: "正在打开会话…",
 				reviseHintSession:
-					"这次修订在新会话里做：它自己读文档站规则和文档库 AGENTS，改文件、跑校验、提交；右侧会弹出工作列表并高亮这一条，点进去就能看它干活。",
+					"这次修订会继续这篇文章的会话：改动、解释和追问都在里面；它自己读文档站规则和文档库 AGENTS，改文件、跑校验、提交。右侧会弹出工作列表并高亮这一条。",
 				newDocument: "新建文档",
 				newDocStart: "在会话里新建",
 				newDocStarting: "正在打开会话…",
@@ -4869,7 +5013,9 @@ window.__ModuleLoader__.load({
 				followCurrentModel: "跟随当前模型（默认）",
 				workButton: "工作",
 				workTitle: "文档站工作",
-				workHint: "新建和修订都在独立的会话里执行；点一条跳到对应会话。",
+				workHint: "每篇文章一个会话；修订、解释和追问都在里面。点一条跳到对应会话。",
+				workSearchPlaceholder: "搜索文档或路径…",
+				workNoMatch: "没有匹配的工作记录。",
 				workEmpty: "还没有工作记录。新建或修订文档后，这里会列出对应的会话。",
 				workLoading: "读取中…",
 				workLoadFailed: "读取失败：",
@@ -4879,7 +5025,7 @@ window.__ModuleLoader__.load({
 				workNewDoc: "新建",
 				workRevise: "修订",
 				workRefresh: "刷新",
-				workStartedHint: "已经在新会话里开始了；点下面这一条进会话，看它改文件、跑校验、提交。",
+				workStartedHint: "已经在会话里开始了；点下面这一条进会话，看它改文件、跑校验、提交。",
 				workNewTag: "新的",
 				workRunningCount: "{n} 个会话正在工作",
 				workTokens: "{n} tokens",
@@ -5041,6 +5187,23 @@ window.__ModuleLoader__.load({
 				model: "Model",
 				modelLoading: "Loading models…",
 				explainTitle: "Explain selection",
+				explainLabel: "Explain",
+				explainSelection: "Explain the selected text",
+				explainStarting: "Preparing the explanation…",
+				askFollowPlaceholder: "Ask a follow-up about this article…",
+				historyTitle: "Conversation history",
+				historyOpenSession: "Open conversation",
+				historyOpenSessionHint: "Revisions, explanations and follow-up questions all live in this one conversation.",
+				historyEmpty: "No history in this conversation yet.",
+				historyNoSession: "No conversation yet; the first revision, explanation or question creates it.",
+				historyCreate: "New",
+				historyRevise: "Revise",
+				historyExplain: "Explain",
+				historyAsk: "Ask",
+				historyRunning: "Running",
+				historyRunningHint: "Answering; the result appears here when it finishes.",
+				historyNoAnswer: "This turn has no answer yet.",
+				historyNoRevise: "No revisions for this article yet.",
 				ask: "Ask",
 				askTitle: "Ask about the selection",
 				askQuestionLabel: "Your question",
@@ -5048,6 +5211,7 @@ window.__ModuleLoader__.load({
 				askSubmit: "Ask",
 				askLoading: "Answering…",
 				askEmpty: "The model returned nothing.",
+				askStart: "Ask a question; the answer stays in this article's conversation, and you can keep following up.",
 				askInterrupted: "The answer was interrupted; the received part is kept.",
 				explainLoading: "Explaining…",
 				explainEmpty: "The model returned no explanation.",
@@ -5068,7 +5232,7 @@ window.__ModuleLoader__.load({
 				reviseStart: "Start revision",
 				reviseStarting: "Opening a Session…",
 				reviseHintSession:
-					"This revision runs in a new Session: it loads the doc-site rules and the library's AGENTS, edits files, validates and commits. The work drawer opens with the new item highlighted; open it to watch.",
+					"This revision continues the article's conversation: edits, explanations and follow-up questions all live there. The Session reads the doc-site rules and the library's AGENTS, edits files, validates and commits. The work drawer highlights this item.",
 				newDocument: "New document",
 				newDocStart: "Start in a Session",
 				newDocStarting: "Opening a Session…",
@@ -5079,8 +5243,10 @@ window.__ModuleLoader__.load({
 				followCurrentModel: "Follow the current model (default)",
 				workButton: "Work",
 				workTitle: "Doc site work",
-				workHint: "Every new document and revision runs in its own Session; pick one to open it.",
-				workEmpty: "No work yet. Creating or revising a document lists its Session here.",
+				workHint: "One conversation per article; revisions, explanations and follow-up questions all live there. Pick a row to open it.",
+				workSearchPlaceholder: "Search documents or paths…",
+				workNoMatch: "No matching work.",
+				workEmpty: "No work yet. Creating or revising a document lists its conversation here.",
 				workLoading: "Loading…",
 				workLoadFailed: "Could not read the list: ",
 				workRunning: "Running",
@@ -5089,7 +5255,7 @@ window.__ModuleLoader__.load({
 				workNewDoc: "New",
 				workRevise: "Revise",
 				workRefresh: "Refresh",
-				workStartedHint: "It has started in a new Session; open the row below to watch it edit, validate and commit.",
+				workStartedHint: "It has started in the conversation; open the row below to watch it edit, validate and commit.",
 				workNewTag: "new",
 				workRunningCount: "{n} Session(s) working",
 				workTokens: "{n} tokens",
@@ -5110,6 +5276,7 @@ window.__ModuleLoader__.load({
 					return () => {};
 				}, "doc-vault.css");
 				ctx.effect(() => ctx.locale.register(NS, DICT), "doc-vault.locale");
+				ctx.effect(() => installSidebarHiding(), "doc-vault.sidebar-hide");
 				const t = ctx.locale.bind(NS);
 
 				ctx.slots.inject("main", () =>
