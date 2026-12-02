@@ -685,6 +685,44 @@ export function apply(ctx, initialConfig) {
   /** Serialized writer: a burst of updates must not interleave in one file. */
   let jobsWrite = Promise.resolve()
 
+  /* --------------------------------------------- per-document turn queue */
+
+  /**
+   * One document, one serial queue. A revision (or reading question) that
+   * arrives while the article's Session is still working is accepted right
+   * away — the caller records a `queued` job and answers the page — and runs
+   * here once every earlier turn of that document has finished.
+   */
+  const DOC_TURNS = new Map()
+
+  /** Append one task to a document's serial queue; the chain never rejects. */
+  function enqueueDocTurn(rel, task) {
+    const previous = DOC_TURNS.get(rel) || Promise.resolve()
+    const next = previous.then(task, task)
+    DOC_TURNS.set(rel, next)
+    const clear = () => {
+      if (DOC_TURNS.get(rel) === next) DOC_TURNS.delete(rel)
+    }
+    next.then(clear, clear)
+    return next
+  }
+
+  /** Wait until the agent is idle; false when the wait hit the cap. */
+  async function waitAgentIdle(agent, ms) {
+    let timedOut = false
+    await Promise.race([
+      agent.whenIdle(),
+      new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          timedOut = true
+          resolve()
+        }, ms)
+        if (timer.unref) timer.unref()
+      }),
+    ])
+    return !timedOut
+  }
+
   function isJobRecord(value) {
     return Boolean(value && typeof value.id === 'string' && typeof value.sessionId === 'string')
   }
@@ -704,9 +742,10 @@ export function apply(ctx, initialConfig) {
     }
     let orphaned = false
     for (const job of JOBS) {
-      if (job.status !== 'running') continue
+      if (job.status !== 'running' && job.status !== 'queued') continue
+      const wasQueued = job.status === 'queued'
       job.status = 'failed'
-      job.error = '文档站重启，这次工作没有完成'
+      job.error = wasQueued ? '文档站重启，排队的任务没有执行' : '文档站重启，这次工作没有完成'
       job.updatedAt = Date.now()
       orphaned = true
     }
@@ -967,7 +1006,14 @@ export function apply(ctx, initialConfig) {
   async function beginJob(draft) {
     await loadJobs()
     const now = Date.now()
-    const job = { error: '', ...draft, id: 'job-' + randomUUID(), status: 'running', createdAt: now, updatedAt: now }
+    const job = {
+      error: '',
+      ...draft,
+      id: 'job-' + randomUUID(),
+      status: draft.status === 'queued' ? 'queued' : 'running',
+      createdAt: now,
+      updatedAt: now,
+    }
     JOBS.unshift(job)
     if (JOBS.length > MAX_JOBS) JOBS.length = MAX_JOBS
     void persistJobs()
@@ -2302,6 +2348,22 @@ export function apply(ctx, initialConfig) {
    */
   async function streamSessionReading(res, options) {
     const { doc, agent, session, mode } = options
+    // The queue normally orders turns, but the Session can also be busy from
+    // work it did not get through this panel; wait for it before streaming.
+    if (agent.status === 'running') {
+      const idle = await waitAgentIdle(agent, WORK_TIMEOUT_MS)
+      if (!idle) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        })
+        res.write('data: ' + JSON.stringify({ error: '排队超过 30 分钟仍没有轮到，已取消' }) + '\n\n')
+        res.end()
+        return
+      }
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-store',
@@ -2428,29 +2490,31 @@ export function apply(ctx, initialConfig) {
       } catch (error) {
         return json(res, 502, { error: error && error.message ? error.message : String(error) })
       }
-      if (session.agent && session.agent.status === 'running') {
-        return json(res, 409, {
-          error: '这篇文章的会话正在处理上一条消息。等它结束再问，或先打开会话查看进度。',
-          sessionId: session.sessionId,
-        })
-      }
-      await streamSessionReading(res, {
-        doc: session.doc,
-        agent: session.agent,
-        session: session.session,
-        mode,
-        // Only what the reader actually typed belongs in the history; an
-        // explain turn has no user input of its own.
-        label: mode === 'explain' ? '' : question,
-        prompt: readingPrompt({
+      const turn = () =>
+        streamSessionReading(res, {
+          doc: session.doc,
+          agent: session.agent,
+          session: session.session,
           mode,
-          text,
-          section,
-          context,
-          question,
-          docTitle: docTitle || article.label,
-        }),
-      })
+          // Only what the reader actually typed belongs in the history; an
+          // explain turn has no user input of its own.
+          label: mode === 'explain' ? '' : question,
+          prompt: readingPrompt({
+            mode,
+            text,
+            section,
+            context,
+            question,
+            docTitle: docTitle || article.label,
+          }),
+        })
+      // One document, one queue: a question asked while a turn is running
+      // streams as soon as that turn finishes, instead of being refused.
+      if (session.agent && session.agent.status === 'running') {
+        void enqueueDocTurn(article.rel, turn)
+        return
+      }
+      await enqueueDocTurn(article.rel, turn)
       return
     }
 
@@ -2520,7 +2584,8 @@ export function apply(ctx, initialConfig) {
       const next = doc.interactions[index + 1]
       let answer = ''
       let failure = ''
-      if (session && Number.isFinite(Number(item.fromSeq))) {
+      // A still-queued turn has fromSeq 0: nothing of its own to show yet.
+      if (session && Number(item.fromSeq) > 0) {
         const nextSeq = next ? Number(next.fromSeq) : NaN
         const stopAt = Number.isFinite(nextSeq) ? nextSeq : Infinity
         const events = session
@@ -2664,12 +2729,9 @@ export function apply(ctx, initialConfig) {
     } catch (error) {
       return json(res, 502, { error: error && error.message ? error.message : String(error) })
     }
-    if (session.agent && session.agent.status === 'running') {
-      return json(res, 409, {
-        error: '这篇文章的会话正在处理上一条指令。等它结束再发起修订，或先打开会话查看进度。',
-        sessionId: session.sessionId,
-      })
-    }
+    // One document, one serial queue: a revision submitted while a turn is
+    // still running is accepted here as `queued` and dispatched when idle.
+    const busyNow = Boolean(session.agent && session.agent.status === 'running') || DOC_TURNS.has(rel)
     const job = await beginJob({
       kind: 'revise',
       sessionId: session.sessionId,
@@ -2678,27 +2740,63 @@ export function apply(ctx, initialConfig) {
       title: label,
       cwd: rootReal,
       instruction: instruction.slice(0, 200),
+      status: busyNow ? 'queued' : 'running',
     })
     const interaction = beginInteraction(session.doc, {
       kind: 'revise',
       prompt: instruction.slice(0, 500),
-      fromSeq: session.session.seq,
+      status: busyNow ? 'queued' : 'running',
       jobId: job.id,
     })
     await patchJob(job.id, { interactionId: interaction.id })
-    let fromSeq
-    try {
-      fromSeq = await deliverPrompt(session.agent, prompt)
-      await patchJob(job.id, { fromSeq })
-    } catch (error) {
-      const message = error && error.message ? error.message : String(error)
-      await patchJob(job.id, { status: 'failed', error: message })
-      patchInteraction(session.doc, interaction.id, { status: 'failed', error: message })
-      return json(res, 502, { error: '消息没有送进会话：' + message, sessionId: session.sessionId, jobId: job.id })
+
+    const runTurn = async () => {
+      try {
+        // Re-resolve: the Session may have been replaced while queued.
+        const live = await resolveDoc(rel)
+        if (!live || !live.agent || !live.session) {
+          throw new Error('文档会话已不存在，无法执行这次修订')
+        }
+        const idle = await waitAgentIdle(live.agent, WORK_TIMEOUT_MS)
+        if (!idle) throw new Error('排队超过 30 分钟仍没有轮到执行，已取消')
+        const fromSeq = await deliverPrompt(live.agent, prompt)
+        await patchJob(job.id, { fromSeq, status: 'running' })
+        patchInteraction(live.doc, interaction.id, { fromSeq, status: 'running' })
+        watchWork(job, { session: live.session, agent: live.agent }, fromSeq)
+        return true
+      } catch (error) {
+        const message = error && error.message ? error.message : String(error)
+        await patchJob(job.id, { status: 'failed', error: message })
+        patchInteraction(session.doc, interaction.id, { status: 'failed', error: message })
+        return false
+      }
     }
-    watchWork(job, session, fromSeq)
+
+    if (busyNow) {
+      void enqueueDocTurn(rel, runTurn)
+      return json(res, 200, {
+        ok: true,
+        queued: true,
+        sessionId: session.sessionId,
+        jobId: job.id,
+        path: target,
+        rel,
+        name: basename(target),
+        title: label,
+        reused: !session.created,
+      })
+    }
+    const delivered = await enqueueDocTurn(rel, runTurn)
+    if (!delivered) {
+      return json(res, 502, {
+        error: '消息没有送进会话，可在任务列表查看原因',
+        sessionId: session.sessionId,
+        jobId: job.id,
+      })
+    }
     json(res, 200, {
       ok: true,
+      queued: false,
       sessionId: session.sessionId,
       jobId: job.id,
       path: target,

@@ -514,6 +514,7 @@
 .kb-work-kind[data-kind="create"] { color: var(--ok); background: var(--ok-dim); }
 .kb-work-status { margin-left: auto; flex: none; font-size: 11.5px; color: var(--fg-2); }
 .kb-work-status[data-status="running"] { color: var(--warn); }
+.kb-work-status[data-status="queued"] { color: var(--fg-3); }
 .kb-work-status[data-status="done"] { color: var(--ok); }
 .kb-work-status[data-status="failed"] { color: var(--danger); }
 .kb-work-name {
@@ -1573,6 +1574,7 @@
 .kb-history-when { flex: none; color: var(--fg-3); font-size: 10.5px; }
 .kb-history-status { flex: none; color: var(--fg-3); font-size: 10.5px; }
 .kb-history-status[data-status="running"] { color: var(--accent); }
+.kb-history-status[data-status="queued"] { color: var(--fg-3); }
 .kb-history-status[data-status="failed"] { color: var(--danger); }
 .kb-history-answer {
   max-height: 220px;

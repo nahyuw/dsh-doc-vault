@@ -2809,7 +2809,8 @@ window.__ModuleLoader__.load({
 											key: item.id,
 											className: "kb-revise-history-item",
 											open:
-												index === items.length - 1 && item.status === "running"
+												index === items.length - 1 &&
+												(item.status === "running" || item.status === "queued")
 													? true
 													: undefined,
 										},
@@ -2834,7 +2835,9 @@ window.__ModuleLoader__.load({
 											h(
 												"span",
 												{ className: "kb-history-status", "data-status": item.status },
-												item.status === "running"
+												item.status === "queued"
+													? t("workQueued")
+													: item.status === "running"
 													? t("historyRunning")
 													: item.status === "failed"
 													? t("workFailed")
@@ -2852,7 +2855,9 @@ window.__ModuleLoader__.load({
 											: h(
 													"div",
 													{ className: "kb-history-empty" },
-													item.status === "running"
+													item.status === "queued"
+														? t("historyQueuedHint")
+														: item.status === "running"
 														? t("historyRunningHint")
 														: t("historyNoAnswer")
 											  )
@@ -3321,7 +3326,9 @@ window.__ModuleLoader__.load({
 				return () => window.clearInterval(timer);
 			}, [loadWork]);
 
-			const runningWork = (workJobs || []).filter((job) => job.status === "running").length;
+			const runningWork = (workJobs || []).filter(
+				(job) => job.status === "running" || job.status === "queued"
+			).length;
 			const shownWork = useMemo(() => {
 				const list = workJobs || [];
 				const query = workQuery.trim().toLowerCase();
@@ -3353,12 +3360,14 @@ window.__ModuleLoader__.load({
 							jobs: [],
 							latest: job,
 							running: false,
+							queued: false,
 							failed: false,
 						};
 						groups.set(key, group);
 					}
 					group.jobs.push(job);
 					if (job.status === "running") group.running = true;
+					if (job.status === "queued") group.queued = true;
 					if (job.status === "failed") group.failed = true;
 				}
 				return [...groups.values()];
@@ -4566,6 +4575,8 @@ window.__ModuleLoader__.load({
 												workFocus && group.jobs.some((entry) => entry.id === workFocus.id);
 											const status = group.running
 												? "running"
+												: group.queued
+												? "queued"
 												: group.failed
 												? "failed"
 												: "done";
@@ -4606,6 +4617,8 @@ window.__ModuleLoader__.load({
 														{ className: "kb-work-status", "data-status": status },
 														status === "running"
 															? t("workRunning")
+															: status === "queued"
+															? t("workQueued")
 															: status === "done"
 															? t("workDone")
 															: t("workFailed")
@@ -4972,6 +4985,7 @@ window.__ModuleLoader__.load({
 				historyAsk: "追问",
 				historyRunning: "进行中",
 				historyRunningHint: "正在回答；完成后会显示在这里。",
+				historyQueuedHint: "排队中；等上一条修订结束就开始。",
 				historyNoAnswer: "这一轮还没有回答内容。",
 				historyNoRevise: "这篇文章还没有修订记录。",
 				ask: "追问",
@@ -5020,6 +5034,7 @@ window.__ModuleLoader__.load({
 				workLoading: "读取中…",
 				workLoadFailed: "读取失败：",
 				workRunning: "进行中",
+				workQueued: "排队中",
 				workDone: "已完成",
 				workFailed: "失败",
 				workNewDoc: "新建",
@@ -5202,6 +5217,7 @@ window.__ModuleLoader__.load({
 				historyAsk: "Ask",
 				historyRunning: "Running",
 				historyRunningHint: "Answering; the result appears here when it finishes.",
+				historyQueuedHint: "Queued; it starts once the previous revision finishes.",
 				historyNoAnswer: "This turn has no answer yet.",
 				historyNoRevise: "No revisions for this article yet.",
 				ask: "Ask",
@@ -5250,6 +5266,7 @@ window.__ModuleLoader__.load({
 				workLoading: "Loading…",
 				workLoadFailed: "Could not read the list: ",
 				workRunning: "Running",
+				workQueued: "Queued",
 				workDone: "Done",
 				workFailed: "Failed",
 				workNewDoc: "New",
