@@ -2294,141 +2294,322 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		/* ---------------------------------------------------------------
+		   阅读会话 store（解释 / 追问）
+		   --------------------------------------------------------------- */
+
 		/**
-		 * 划词阅读会话：解释和追问共用一个弹窗，每一轮都写进这篇文章的
-		 * Session。回答结束后输入框还在，可以接着追问；关掉再打开也能继续
-		 * 这篇文章的上下文。
+		 * 解释弹窗必须活得比它所在的页面久：切到别的面板会让文档站整页
+		 * 卸载，弹窗和正在流式输出的回答都跟着消失。状态放在模块作用域，
+		 * 组件卸载后依然在；localStorage 再兜一层，刷新页面也能回来。
 		 */
-		function ReadingDialog(props) {
-			const {
-				mode,
-				text,
-				section,
-				docTitle,
-				context,
-				path,
-				t,
-				onClose,
-				assistant,
-				assistantLabel,
-				modelCatalog,
-				onAssistantChange,
-			} = props;
-			const [turns, setTurns] = useState([]);
-			const [question, setQuestion] = useState("");
-			// An explain dialog starts generating immediately, so the follow-up
-			// composer must not flash before the first answer arrives.
-			const [busy, setBusy] = useState(mode === "explain");
-			const [copied, setCopied] = useState(false);
-			const transcriptRef = useRef(null);
-			const abortRef = useRef(null);
-			const answerRef = useRef("");
-			const rafRef = useRef(0);
-			const aliveRef = useRef(true);
-			const busyRef = useRef(false);
-			const startedRef = useRef(false);
-			const copyTimer = useRef(0);
-			const turnSeq = useRef(0);
+		const READING_KEY = "doc-vault:reading";
+		const READING_MAX_TURNS = 12;
+		const reading = {
+			mode: "",
+			target: null,
+			turns: [],
+			busy: false,
+			question: "",
+			listeners: new Set(),
+			controller: null,
+			seq: 0,
+		};
+		let readingFlushTimer = 0;
 
-			useEffect(() => {
-				aliveRef.current = true;
-				return () => {
-					aliveRef.current = false;
-					if (abortRef.current) abortRef.current.abort();
-					if (rafRef.current) cancelAnimationFrame(rafRef.current);
-					if (copyTimer.current) clearTimeout(copyTimer.current);
-				};
-			}, []);
+		function readingSnapshot() {
+			return {
+				mode: reading.mode,
+				target: reading.target,
+				turns: reading.turns,
+				busy: reading.busy,
+				question: reading.question,
+			};
+		}
 
-			const updateTurn = useRef((id, patch) => {
-				if (!aliveRef.current) return;
-				setTurns((prev) => prev.map((turn) => (turn.id === id ? { ...turn, ...patch } : turn)));
-			}).current;
-
-			const streamTurn = async (turnId, asked, kind) => {
-				let raf = 0;
-				let sawDone = false;
-				const controller = new AbortController();
-				abortRef.current = controller;
-				answerRef.current = "";
-				const schedule = () => {
-					if (raf) return;
-					raf = requestAnimationFrame(() => {
-						raf = 0;
-						updateTurn(turnId, { answer: answerRef.current });
-					});
-				};
+		function readingNotify() {
+			const snapshot = readingSnapshot();
+			for (const listener of Array.from(reading.listeners)) {
 				try {
-					const res = await fetch(API + (kind === "explain" ? "/explain" : "/ask"), {
-						method: "POST",
-						credentials: "same-origin",
-						headers: {
-							accept: "text/event-stream",
-							"content-type": "application/json",
-							"x-mdb-write": "1",
-						},
-						body: JSON.stringify({
-							path: path || "",
-							mode: kind,
-							text,
-							section,
-							docTitle,
-							context,
-							question: asked,
-							provider: assistant ? assistant.provider : "",
-							model: assistant ? assistant.model : "",
-						}),
-						signal: controller.signal,
-					});
-					if (!res.ok) {
-						const body = await res.json().catch(() => ({}));
-						throw new Error(body.error || "HTTP " + res.status);
-					}
-					// The first reading turn may have just created the Session.
-					void refreshSidebarHiding();
-					if (!res.body) throw new Error("当前浏览器不支持流式读取");
-					const reader = res.body.getReader();
-					const decoder = new TextDecoder();
-					let buffer = "";
-					let done = false;
-					const consume = (payload) => {
-						if (!payload) return;
-						if (payload.error) throw new Error(payload.error);
-						if (typeof payload.delta === "string") {
-							answerRef.current += payload.delta;
-							schedule();
-						}
-						if (payload.done) {
-							sawDone = true;
-							done = true;
-						}
+					listener(snapshot);
+				} catch (e) {
+					/* 一个订阅者出错不能影响其他订阅者 */
+				}
+			}
+			readingSchedulePersist();
+		}
+
+		function subscribeReading(listener) {
+			reading.listeners.add(listener);
+			try {
+				listener(readingSnapshot());
+			} catch (e) {
+				/* ignore */
+			}
+			return () => reading.listeners.delete(listener);
+		}
+
+		/** 流式输出时不要每段文字都写一次存储，攒一批再写。 */
+		function readingSchedulePersist() {
+			if (readingFlushTimer) return;
+			readingFlushTimer = setTimeout(() => {
+				readingFlushTimer = 0;
+				persistReading();
+			}, 400);
+		}
+
+		/** 只存必要的东西：目标、轮次和答案，够页面回来时重建弹窗。 */
+		function persistReading() {
+			try {
+				if (!reading.mode || !reading.target) {
+					localStorage.removeItem(READING_KEY);
+					return;
+				}
+				const turns = reading.turns.slice(-READING_MAX_TURNS).map((turn) => ({
+					id: turn.id,
+					kind: turn.kind,
+					asked: turn.asked,
+					question: turn.question,
+					answer: String(turn.answer || "").slice(0, 8000),
+					status: turn.status,
+					error: turn.error || "",
+					interrupted: Boolean(turn.interrupted),
+				}));
+				localStorage.setItem(
+					READING_KEY,
+					JSON.stringify({ mode: reading.mode, target: reading.target, turns })
+				);
+			} catch (e) {
+				/* 存储不可用时，内存里的状态仍然有效 */
+			}
+		}
+
+		/** 页面刷新后把上一次的阅读会话捡回来。 */
+		function restoreReading() {
+			if (reading.target) return;
+			try {
+				const raw = localStorage.getItem(READING_KEY);
+				if (!raw) return;
+				const parsed = JSON.parse(raw);
+				if (!parsed || typeof parsed !== "object") return;
+				const mode = parsed.mode === "ask" ? "ask" : parsed.mode === "explain" ? "explain" : "";
+				const target = parsed.target && typeof parsed.target === "object" ? parsed.target : null;
+				if (!mode || !target || typeof target.text !== "string") return;
+				const turns = Array.isArray(parsed.turns) ? parsed.turns : [];
+				reading.mode = mode;
+				reading.target = target;
+				reading.turns = turns.map((turn, index) => ({
+					id: turn.id || "restored-" + index,
+					kind: turn.kind || "ask",
+					asked: turn.asked || "",
+					question: turn.question || "",
+					answer: String(turn.answer || ""),
+					// 刷新会丢掉正在流式输出的那一轮，它不会再回来。
+					status: turn.status === "loading" ? "error" : turn.status || "done",
+					error: turn.status === "loading" ? "" : turn.error || "",
+					interrupted: turn.status === "loading" ? true : Boolean(turn.interrupted),
+				}));
+			} catch (e) {
+				/* 存储不可用或内容损坏 */
+			}
+		}
+
+		// 上一次没看完的阅读会话，等页面回来时还在。
+		restoreReading();
+
+		function readingUpdateTurn(id, patch) {
+			const index = reading.turns.findIndex((turn) => turn.id === id);
+			if (index < 0) return;
+			const next = reading.turns.slice();
+			next[index] = { ...next[index], ...patch };
+			reading.turns = next;
+			readingNotify();
+		}
+
+		function readingRemoveTurn(id) {
+			if (!reading.turns.some((turn) => turn.id === id)) return;
+			reading.turns = reading.turns.filter((turn) => turn.id !== id);
+			readingNotify();
+		}
+
+		/**
+		 * 服务器那边存着每一轮的回答。页面被重新挂载时（切面板、刷新），
+		 * 用它把本地记下的答案补齐——尤其是刷新打断了的那一轮。
+		 */
+		async function syncReadingFromServer() {
+			const path = reading.target && reading.target.path;
+			if (!path || !reading.turns.length) return;
+			try {
+				const data = await api("/history?path=" + encodeURIComponent(path));
+				const items = ((data && data.items) || []).filter(
+					(item) => item.kind === "explain" || item.kind === "ask"
+				);
+				if (!items.length) return;
+				// 对齐末尾：最近的本地一轮对应最近的一条服务端记录。
+				let offset = items.length - reading.turns.length;
+				const next = reading.turns.map((turn) => {
+					const found = items[offset];
+					offset += 1;
+					if (!found) return turn;
+					// 还在流式输出的那一轮由本地负责，不动它。
+					if (turn.status === "loading") return turn;
+					const answer = found.answer || "";
+					if (!answer && !found.error) return turn;
+					return {
+						...turn,
+						answer: answer || turn.answer,
+						status: found.status === "failed" ? "error" : "done",
+						error: found.error || "",
+						interrupted: false,
 					};
-					while (!done) {
-						const part = await reader.read();
-						if (part.done) break;
-						buffer += decoder.decode(part.value, { stream: true });
-						let cut = buffer.indexOf("\n\n");
-						while (cut >= 0) {
-							const frame = buffer.slice(0, cut);
-							buffer = buffer.slice(cut + 2);
-							for (const line of frame.split("\n")) {
-								if (!line.startsWith("data:")) continue;
-								const raw = line.slice(5).trim();
-								if (!raw) continue;
-								let payload;
-								try {
-									payload = JSON.parse(raw);
-								} catch (e) {
-									continue;
-								}
-								consume(payload);
-							}
-							cut = buffer.indexOf("\n\n");
-						}
+				});
+				reading.turns = next;
+				readingNotify();
+			} catch (e) {
+				/* 服务器上还没有这一轮 */
+			}
+		}
+
+		/** 打开一次阅读会话：解释会立刻开始，追问等读者输入。 */
+		function readingOpen(mode, target, options) {
+			const opts = options || {};
+			if (reading.controller) {
+				try {
+					reading.controller.abort();
+				} catch (e) {
+					/* ignore */
+				}
+				reading.controller = null;
+			}
+			reading.mode = mode;
+			reading.target = target;
+			reading.turns = [];
+			reading.busy = false;
+			reading.question = "";
+			reading.seq += 1;
+			readingNotify();
+			if (mode === "explain") readingStartTurn("", "explain", opts);
+		}
+
+		/** 关掉弹窗：正在流式输出的那一轮就此中止。 */
+		function readingClose() {
+			if (reading.controller) {
+				try {
+					reading.controller.abort();
+				} catch (e) {
+					/* ignore */
+				}
+				reading.controller = null;
+			}
+			reading.mode = "";
+			reading.target = null;
+			reading.turns = [];
+			reading.busy = false;
+			reading.question = "";
+			readingNotify();
+			persistReading();
+		}
+
+		function readingSetQuestion(value) {
+			reading.question = value;
+			readingNotify();
+		}
+
+		function readingStartTurn(asked, kind, options) {
+			const opts = options || {};
+			if (reading.busy || !reading.target) return;
+			reading.busy = true;
+			reading.question = "";
+			reading.seq += 1;
+			const id = "turn-" + reading.seq;
+			reading.turns = reading.turns.concat({
+				id,
+				kind,
+				asked,
+				question: kind === "explain" ? opts.t("explainSelection") : asked,
+				answer: "",
+				status: "loading",
+				error: "",
+				interrupted: false,
+			});
+			readingNotify();
+			void streamReadingTurn(id, asked, kind, opts);
+		}
+
+		/**
+		 * 跑一轮问答。请求挂在 store 上而不是组件上，所以页面被卸载后
+		 * 这一轮照样跑完，读者回来时能看到完整答案。
+		 */
+		async function streamReadingTurn(turnId, asked, kind, options) {
+			const opts = options || {};
+			const t = opts.t;
+			const target = reading.target || {};
+			const controller = new AbortController();
+			reading.controller = controller;
+			let answer = "";
+			let sawDone = false;
+			let flushTimer = 0;
+			const flush = () => {
+				if (flushTimer) return;
+				flushTimer = setTimeout(() => {
+					flushTimer = 0;
+					readingUpdateTurn(turnId, { answer });
+				}, 60);
+			};
+			try {
+				const res = await fetch(API + (kind === "explain" ? "/explain" : "/ask"), {
+					method: "POST",
+					credentials: "same-origin",
+					headers: {
+						accept: "text/event-stream",
+						"content-type": "application/json",
+						"x-mdb-write": "1",
+					},
+					body: JSON.stringify({
+						path: target.path || "",
+						mode: kind,
+						text: target.text || "",
+						section: target.section || "",
+						docTitle: target.docTitle || "",
+						context: target.context || "",
+						question: asked,
+						provider: opts.provider || "",
+						model: opts.model || "",
+					}),
+					signal: controller.signal,
+				});
+				if (!res.ok) {
+					const body = await res.json().catch(() => ({}));
+					throw new Error(body.error || "HTTP " + res.status);
+				}
+				// The first reading turn may have just created the Session.
+				void refreshSidebarHiding();
+				if (!res.body) throw new Error("当前浏览器不支持流式读取");
+				const reader = res.body.getReader();
+				const decoder = new TextDecoder();
+				let buffer = "";
+				let done = false;
+				const consume = (payload) => {
+					if (!payload) return;
+					if (payload.error) throw new Error(payload.error);
+					if (typeof payload.delta === "string") {
+						answer += payload.delta;
+						flush();
 					}
-					buffer += decoder.decode();
-					if (!done && buffer.trim()) {
-						for (const line of buffer.split("\n")) {
+					if (payload.done) {
+						sawDone = true;
+						done = true;
+					}
+				};
+				while (!done) {
+					const part = await reader.read();
+					if (part.done) break;
+					buffer += decoder.decode(part.value, { stream: true });
+					let cut = buffer.indexOf("\n\n");
+					while (cut >= 0) {
+						const frame = buffer.slice(0, cut);
+						buffer = buffer.slice(cut + 2);
+						for (const line of frame.split("\n")) {
 							if (!line.startsWith("data:")) continue;
 							const raw = line.slice(5).trim();
 							if (!raw) continue;
@@ -2440,55 +2621,69 @@ window.__ModuleLoader__.load({
 							}
 							consume(payload);
 						}
+						cut = buffer.indexOf("\n\n");
 					}
-					if (!sawDone && !controller.signal.aborted) throw new Error(t("askInterrupted"));
-					if (raf) {
-						cancelAnimationFrame(raf);
-						raf = 0;
-					}
-					updateTurn(turnId, { answer: answerRef.current, status: "done" });
-				} catch (e) {
-					if (!controller.signal.aborted) {
-						updateTurn(turnId, {
-							status: "error",
-							error: e && e.message ? e.message : String(e),
-						});
-					}
-				} finally {
-					if (raf) cancelAnimationFrame(raf);
-					if (abortRef.current === controller) abortRef.current = null;
-					busyRef.current = false;
-					if (aliveRef.current) setBusy(false);
 				}
-			};
+				buffer += decoder.decode();
+				if (!done && buffer.trim()) {
+					for (const line of buffer.split("\n")) {
+						if (!line.startsWith("data:")) continue;
+						const raw = line.slice(5).trim();
+						if (!raw) continue;
+						let payload;
+						try {
+							payload = JSON.parse(raw);
+						} catch (e) {
+							continue;
+						}
+						consume(payload);
+					}
+				}
+				if (!sawDone && !controller.signal.aborted) throw new Error(t("askInterrupted"));
+				readingUpdateTurn(turnId, { answer, status: "done" });
+			} catch (e) {
+				if (!controller.signal.aborted) {
+					readingUpdateTurn(turnId, {
+						status: "error",
+						error: e && e.message ? e.message : String(e),
+					});
+				}
+			} finally {
+				if (flushTimer) clearTimeout(flushTimer);
+				if (reading.controller === controller) reading.controller = null;
+				reading.busy = false;
+				readingNotify();
+			}
+		}
 
-			const startTurn = (asked, kind) => {
-				if (busyRef.current) return;
-				busyRef.current = true;
-				setBusy(true);
-				setQuestion("");
-				turnSeq.current += 1;
-				const id = "turn-" + turnSeq.current;
-				setTurns((prev) => [
-					...prev,
-					{
-						id,
-						kind,
-						asked,
-						question: kind === "explain" ? t("explainSelection") : asked,
-						answer: "",
-						status: "loading",
-						error: "",
-					},
-				]);
-				void streamTurn(id, asked, kind);
-			};
+		/**
+		 * 划词阅读会话：解释和追问共用一个弹窗，每一轮都写进这篇文章的
+		 * Session。回答结束后输入框还在，可以接着追问；关掉再打开也能继续
+		 * 这篇文章的上下文。
+		 */
+		function ReadingDialog(props) {
+			const { t, assistant, assistantLabel, modelCatalog, onAssistantChange } = props;
+			const [state, setState] = useState(() => readingSnapshot());
+			const [copied, setCopied] = useState(false);
+			const transcriptRef = useRef(null);
+			const copyTimer = useRef(0);
+
+			useEffect(() => subscribeReading(setState), []);
 
 			useEffect(() => {
-				if (mode !== "explain" || startedRef.current) return;
-				startedRef.current = true;
-				startTurn("", "explain");
+				return () => {
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+				};
 			}, []);
+
+			const { mode, target, turns, busy, question } = state;
+			const text = target ? target.text : "";
+
+			const options = () => ({
+				t,
+				provider: assistant ? assistant.provider : "",
+				model: assistant ? assistant.model : "",
+			});
 
 			useEffect(() => {
 				const el = transcriptRef.current;
@@ -2499,15 +2694,15 @@ window.__ModuleLoader__.load({
 
 			const submit = () => {
 				const asked = question.trim();
-				if (!asked || busyRef.current) return;
-				startTurn(asked, "ask");
+				if (!asked || busy) return;
+				readingStartTurn(asked, "ask", options());
 			};
 
 			const last = turns.length ? turns[turns.length - 1] : null;
 			const retry = () => {
-				if (!last || last.status !== "error" || busyRef.current) return;
-				setTurns((prev) => prev.filter((turn) => turn.id !== last.id));
-				startTurn(last.asked, last.kind);
+				if (!last || last.status !== "error" || busy) return;
+				readingRemoveTurn(last.id);
+				readingStartTurn(last.asked, last.kind, options());
 			};
 
 			const latestAnswer = turns.reduce((found, turn) => (turn.answer ? turn.answer : found), "");
@@ -2568,7 +2763,11 @@ window.__ModuleLoader__.load({
 												t("askLoading")
 										  )
 										: null,
-									turn.error ? h("div", { className: "kb-banner" }, turn.error) : null
+									turn.error
+										? h("div", { className: "kb-banner" }, turn.error)
+										: turn.interrupted
+										? h("div", { className: "kb-banner" }, t("readingInterrupted"))
+										: null
 								)
 						  )
 						: h(
@@ -2588,7 +2787,7 @@ window.__ModuleLoader__.load({
 					value: question,
 					placeholder: mode === "explain" ? t("askFollowPlaceholder") : t("askPlaceholder"),
 					disabled: busy,
-					onChange: (event) => setQuestion(event.target.value),
+					onChange: (event) => readingSetQuestion(event.target.value),
 					onKeyDown: (event) => {
 						if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
 							event.preventDefault();
@@ -2630,7 +2829,7 @@ window.__ModuleLoader__.load({
 						},
 						busy ? t("askLoading") : t("askSubmit")
 					),
-					h("button", { key: "close", type: "button", className: "kb-btn", onClick: onClose }, t("close"))
+					h("button", { key: "close", type: "button", className: "kb-btn", onClick: readingClose }, t("close"))
 				)
 			);
 			// The follow-up box belongs to a finished answer: keep it out of the
@@ -2643,20 +2842,13 @@ window.__ModuleLoader__.load({
 					title: mode === "explain" ? t("explainTitle") : t("askTitle"),
 					glyph: mode === "explain" ? "✦" : "❓",
 					t,
-					onClose,
+					onClose: readingClose,
 					footer,
 				},
 				body
 			);
 		}
 
-		function ExplainDialog(props) {
-			return h(ReadingDialog, Object.assign({}, props, { mode: "explain" }));
-		}
-
-		function AskDialog(props) {
-			return h(ReadingDialog, Object.assign({}, props, { mode: "ask" }));
-		}
 		function ReviseDialog(props) {
 			const {
 				doc,
@@ -3257,8 +3449,9 @@ window.__ModuleLoader__.load({
 			const [syncNotice, setSyncNotice] = useState("");
 			const [error, setError] = useState(null);
 			const [ctxMenu, setCtxMenu] = useState(null);
-			const [explainTarget, setExplainTarget] = useState(null);
-			const [askTarget, setAskTarget] = useState(null);
+			// The reading dialog lives in a module-level store, so it survives
+			// the panel being switched away and back.
+			const [readingState, setReadingState] = useState(() => readingSnapshot());
 			const [reviseOpen, setReviseOpen] = useState(false);
 			const [reviseSeed, setReviseSeed] = useState({ selection: "", instruction: "" });
 			const [newDocOpen, setNewDocOpen] = useState(false);
@@ -3289,6 +3482,17 @@ window.__ModuleLoader__.load({
 				return () => {
 					if (noticeTimer.current) clearTimeout(noticeTimer.current);
 				};
+			}, []);
+
+			// The reading dialog is owned by the module-level store: the page
+			// subscribes to it, so a panel switch that unmounts this page does
+			// not take the open dialog (or its running answer) with it.
+			useEffect(() => subscribeReading(setReadingState), []);
+
+			// The server keeps every answer; use it to fill in what the local
+			// copy missed (a reload cut the last turn short).
+			useEffect(() => {
+				void syncReadingFromServer();
 			}, []);
 
 			const setViewNode = useCallback((el) => {
@@ -4678,7 +4882,11 @@ window.__ModuleLoader__.load({
 									onClick: () => {
 										const target = ctxMenu;
 										setCtxMenu(null);
-										setExplainTarget(target);
+										readingOpen("explain", target, {
+											t,
+											provider: assistant ? assistant.provider : "",
+											model: assistant ? assistant.model : "",
+										});
 									},
 								},
 								h("span", { className: "kb-ctxmenu-icon" }, "✦"),
@@ -4693,7 +4901,11 @@ window.__ModuleLoader__.load({
 									onClick: () => {
 										const target = ctxMenu;
 										setCtxMenu(null);
-										setAskTarget(target);
+										readingOpen("ask", target, {
+											t,
+											provider: assistant ? assistant.provider : "",
+											model: assistant ? assistant.model : "",
+										});
 									},
 								},
 								h("span", { className: "kb-ctxmenu-icon" }, "❓"),
@@ -4743,34 +4955,13 @@ window.__ModuleLoader__.load({
 							)
 					  )
 					: null,
-				explainTarget
-					? h(ExplainDialog, {
-							text: explainTarget.text,
-							section: explainTarget.section,
-							context: explainTarget.context,
-							docTitle: explainTarget.docTitle,
-							path: explainTarget.path,
+				readingState.mode
+					? h(ReadingDialog, {
 							t,
 							assistant,
 							assistantLabel,
 							modelCatalog,
 							onAssistantChange: chooseAssistant,
-							onClose: () => setExplainTarget(null),
-					  })
-					: null,
-				askTarget
-					? h(AskDialog, {
-							text: askTarget.text,
-							section: askTarget.section,
-							context: askTarget.context,
-							docTitle: askTarget.docTitle,
-							path: askTarget.path,
-							t,
-							assistant,
-							assistantLabel,
-							modelCatalog,
-							onAssistantChange: chooseAssistant,
-							onClose: () => setAskTarget(null),
 					  })
 					: null,
 				newDocOpen
@@ -4997,6 +5188,7 @@ window.__ModuleLoader__.load({
 				askEmpty: "模型没有返回内容。",
 				askStart: "写下一个问题；回答会留在这篇文章的会话里，之后可以接着追问。",
 				askInterrupted: "回答中断，已保留收到的部分。",
+				readingInterrupted: "页面重新载入过，这一轮回答已经中断；可以重新发起一次。",
 				explainLoading: "正在解释…",
 				explainEmpty: "模型没有返回解释内容。",
 				explainQuote: "选中文字",
@@ -5229,6 +5421,7 @@ window.__ModuleLoader__.load({
 				askEmpty: "The model returned nothing.",
 				askStart: "Ask a question; the answer stays in this article's conversation, and you can keep following up.",
 				askInterrupted: "The answer was interrupted; the received part is kept.",
+				readingInterrupted: "The page was reloaded, so this answer stopped; ask again.",
 				explainLoading: "Explaining…",
 				explainEmpty: "The model returned no explanation.",
 				explainQuote: "Selected text",
