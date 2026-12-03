@@ -22,6 +22,231 @@ window.__ModuleLoader__.load({
 		/*__PIMD__*/
 
 		/* ---------------------------------------------------------------
+		   公式渲染
+		   --------------------------------------------------------------- */
+
+		/**
+		 * KaTeX 的运行时。270 KB 的脚本不是每篇文档都该付的钱，
+		 * 所以只在文档里真的出现公式时才去取，取到之后再排一次。
+		 */
+		const KATEX = { state: "idle", promise: null, instance: null };
+
+		/** 公式在 Markdown 里的占位符：渲染前后都不该被改写。 */
+		const MATH_MARK = "KBMATH";
+
+		/**
+		 * 把 Markdown 里的公式抠出来，换成占位符。
+		 *
+		 * 抠在渲染之前、补在渲染之后：Markdown 渲染器不认识 TeX，
+		 * 等渲染完再找 `$` 就分不清正文、代码围栏与行内代码了。
+		 * 代码里的 `$` 一律原样留着——文档里贴一段 shell 提示符是常事。
+		 */
+		function extractMath(markdown) {
+			const items = [];
+			const text = String(markdown == null ? "" : markdown).replace(/\r\n?/g, "\n");
+			// 代码围栏整段跳过：围栏里的 $ 是代码，不是公式。
+			const fenceRe = /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[^\n]*(?=\n|$)/g;
+			let out = "";
+			let last = 0;
+			let match;
+			while ((match = fenceRe.exec(text)) !== null) {
+				out += scanMath(text.slice(last, match.index), items);
+				out += match[0];
+				last = match.index + match[0].length;
+			}
+			out += scanMath(text.slice(last), items);
+			return { text: out, items };
+		}
+
+		/** 在一段正文里找公式：块级 `$$…$$` 与行内 `$…$`。 */
+		function scanMath(text, items) {
+			let out = "";
+			let i = 0;
+			const n = text.length;
+
+			while (i < n) {
+				const ch = text[i];
+
+				// 行内代码：整段原样保留。
+				if (ch === "`") {
+					const run = /^`+/.exec(text.slice(i))[0].length;
+					const close = text.indexOf("`".repeat(run), i + run);
+					const end = close >= 0 ? close + run : i + run;
+					out += text.slice(i, end);
+					i = end;
+					continue;
+				}
+
+				// 转义的 \$ 是字面量，不是公式的起点。
+				if (ch === "\\" && text[i + 1] === "$") {
+					out += "$";
+					i += 2;
+					continue;
+				}
+
+				// 转义的反斜杠：两个一起吃掉，别让它后面的 $ 被当成公式。
+				if (ch === "\\" && text[i + 1] === "\\") {
+					out += "\\\\";
+					i += 2;
+					continue;
+				}
+
+				// 块级公式：$$ … $$，可以跨行。
+				if (ch === "$" && text[i + 1] === "$") {
+					const close = text.indexOf("$$", i + 2);
+					if (close < 0) {
+						out += text.slice(i);
+						break;
+					}
+					items.push({ tex: text.slice(i + 2, close).trim(), display: true });
+					out += MATH_MARK + (items.length - 1) + "END";
+					i = close + 2;
+					continue;
+				}
+
+				// 行内公式：$…$，不跨行。
+				if (ch === "$") {
+					const close = findInlineMathEnd(text, i);
+					if (close < 0) {
+						out += ch;
+						i += 1;
+						continue;
+					}
+					items.push({ tex: text.slice(i + 1, close).trim(), display: false });
+					out += MATH_MARK + (items.length - 1) + "END";
+					i = close + 1;
+					continue;
+				}
+
+				out += ch;
+				i += 1;
+			}
+
+			return out;
+		}
+
+		/**
+		 * 找行内公式的收尾 `$`。
+		 *
+		 * 收尾的 $ 前面不能是空白、后面不能是数字：否则「值 $5 和 $6 两种」
+		 * 会被当成一个公式。正文里的数学很少带空格，靠这两条就够分开。
+		 */
+		function findInlineMathEnd(text, start) {
+			const next = text[start + 1];
+			if (!next || /\s/.test(next)) return -1;
+			for (let i = start + 1; i < text.length; i += 1) {
+				const ch = text[i];
+				if (ch === "\n") return -1;
+				if (ch !== "$") continue;
+				if (i === start + 1) continue;
+				if (/\s/.test(text[i - 1])) continue;
+				if (/[0-9]/.test(text[i + 1] || "")) continue;
+				return i;
+			}
+			return -1;
+		}
+
+		/** 把占位符换回公式：KaTeX 到位就用它排版，没到位先摆出原文。 */
+		function restoreMath(html, items) {
+			if (!items || !items.length) return html;
+			let out = String(html);
+			// 独占一行的块级公式：连同包住它的 <p> 一起换掉，
+			// 否则块级元素会被塞进段落里。
+			out = out.replace(
+				/<p>\s*(KBMATH(\d+)END)\s*<\/p>/g,
+				(all, mark, index) => {
+					const item = items[Number(index)];
+					if (!item || !item.display) return all;
+					return mathHtml(item, true);
+				}
+			);
+			// 其余按行内公式处理。
+			out = out.replace(/KBMATH(\d+)END/g, (all, index) => {
+				const item = items[Number(index)];
+				if (!item) return all;
+				return mathHtml(item, false);
+			});
+			return out;
+		}
+
+		/** 一条公式的 HTML。写错的公式只红这一条，不牵连整篇文档。 */
+		function mathHtml(item, display) {
+			const tex = String(item.tex || "");
+			const katex = KATEX.instance;
+			if (!katex) {
+				// KaTeX 还在路上：先把原文摆出来，别让页面空一拍。
+				return (
+					'<span class="kb-math-pending' + (display ? " kb-math-block" : "") + '">' +
+					PiMD.esc(tex) +
+					"</span>"
+				);
+			}
+			try {
+				const html = katex.renderToString(tex, {
+					displayMode: display,
+					// 公式写错时显示原文加提示，而不是抛异常。
+					throwOnError: false,
+					strict: false,
+					trust: false,
+				});
+				return display
+					? '<div class="kb-math-block">' + html + "</div>"
+					: '<span class="kb-math-inline">' + html + "</span>";
+			} catch (error) {
+				return '<span class="kb-math-error">' + PiMD.esc(tex) + "</span>";
+			}
+		}
+
+		/** 按需加载 KaTeX：没有公式的文档永远不下载它。 */
+		function loadKatex() {
+			if (KATEX.promise) return KATEX.promise;
+			KATEX.state = "loading";
+			KATEX.promise = new Promise((resolve, reject) => {
+				const link = document.createElement("link");
+				link.rel = "stylesheet";
+				link.href = API + "/asset/katex.min.css";
+				document.head.appendChild(link);
+
+				const script = document.createElement("script");
+				script.src = API + "/asset/katex.min.js";
+				script.async = true;
+				script.onload = () => {
+					const instance = window.katex;
+					if (!instance) {
+						reject(new Error("KaTeX 未就绪"));
+						return;
+					}
+					resolve(instance);
+				};
+				script.onerror = () => reject(new Error("KaTeX 加载失败"));
+				document.head.appendChild(script);
+			})
+				.then((instance) => {
+					KATEX.instance = instance;
+					KATEX.state = "ready";
+					return instance;
+				})
+				.catch((error) => {
+					KATEX.state = "failed";
+					KATEX.promise = null;
+					throw error;
+				});
+			return KATEX.promise;
+		}
+
+		/** 站点视图渲染一段 Markdown：公式先抠出来，排完再补回去。 */
+		function mdRenderSite(markdown, options) {
+			const { text, items } = extractMath(markdown);
+			return restoreMath(PiMD.render(text, options), items);
+		}
+
+		/** Markdown 视图渲染一段 Markdown：同一套公式语法。 */
+		function mdRenderPlain(markdown, refs) {
+			const { text, items } = extractMath(markdown);
+			return restoreMath(renderPlainMarkdown(text, refs), items);
+		}
+
+		/* ---------------------------------------------------------------
 		   Tag helpers
 		   --------------------------------------------------------------- */
 
@@ -2721,7 +2946,7 @@ window.__ModuleLoader__.load({
 
 			const renderAnswer = (answer) => {
 				try {
-					return PiMD.render(answer, { prefix: "kb-ask" });
+					return mdRenderSite(answer, { prefix: "kb-ask" });
 				} catch (e) {
 					return "";
 				}
@@ -2958,7 +3183,7 @@ window.__ModuleLoader__.load({
 					: t("historyRevise");
 			const renderAnswer = (answer) => {
 				try {
-					return PiMD.render(answer, { prefix: "kb-ask" });
+					return mdRenderSite(answer, { prefix: "kb-ask" });
 				} catch (e) {
 					return "";
 				}
@@ -3818,6 +4043,27 @@ window.__ModuleLoader__.load({
 			);
 			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
 
+			/* ---- 公式：文档里出现公式时才去取 KaTeX，取到后重排一次 ---- */
+			const [mathVersion, setMathVersion] = useState(0);
+			const mathCount = useMemo(() => {
+				if (!doc || !docIsMarkdown) return 0;
+				return extractMath(String(doc.content || "")).items.length;
+			}, [doc, docIsMarkdown]);
+			useEffect(() => {
+				if (!mathCount) return undefined;
+				let alive = true;
+				loadKatex()
+					.then(() => {
+						if (alive) setMathVersion((value) => value + 1);
+					})
+					.catch(() => {
+						// 取不到 KaTeX 就一直用原文形态，不打断阅读。
+					});
+				return () => {
+					alive = false;
+				};
+			}, [mathCount]);
+
 			/* ---- Markdown mode: a plain preview, our tags removed ---- */
 			const markdownHtml = useMemo(() => {
 				if (!doc || !docIsMarkdown) return "";
@@ -3830,12 +4076,12 @@ window.__ModuleLoader__.load({
 					// quote, which is wrong for a faithful Markdown preview.
 					return (
 						frontmatterHtml(parseFrontmatter(doc.content), true) +
-						renderPlainMarkdown(collected.lines.join("\n"), collected.refs)
+						mdRenderPlain(collected.lines.join("\n"), collected.refs)
 					);
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
-			}, [doc, docPrefix, docIsMarkdown]);
+			}, [doc, docPrefix, docIsMarkdown, mathVersion]);
 
 			/* ---- HTML mode: split on `#`, then collapse on `##` ---- */
 			const sections = useMemo(() => {
@@ -3858,7 +4104,7 @@ window.__ModuleLoader__.load({
 						}
 						const mapped = blocks.map((block, blockIndex) => ({
 								title: block.title,
-							html: PiMD.render(sanitizeFigureLines(block.lines).join("\n"), {
+							html: mdRenderSite(sanitizeFigureLines(block.lines).join("\n"), {
 								prefix: docPrefix + "-s" + index + "b" + blockIndex,
 								pid: docPrefix + "-s" + index + "b" + blockIndex,
 							}),
@@ -3889,7 +4135,7 @@ window.__ModuleLoader__.load({
 						},
 					];
 				}
-			}, [doc, docPrefix, docIsMarkdown]);
+			}, [doc, docPrefix, docIsMarkdown, mathVersion]);
 
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);
