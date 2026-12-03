@@ -25,11 +25,13 @@ window.__ModuleLoader__.load({
 		   公式渲染
 		   --------------------------------------------------------------- */
 
+		/*__KATEX_JS__*/
+
 		/**
 		 * KaTeX 的运行时。270 KB 的脚本不是每篇文档都该付的钱，
-		 * 所以只在文档里真的出现公式时才去取，取到之后再排一次。
+		 * 所以只在文档里真的出现公式时才执行一次。
 		 */
-		const KATEX = { state: "idle", promise: null, instance: null };
+		const KATEX = { state: "idle", instance: null };
 
 		/** 公式在 Markdown 里的占位符：渲染前后都不该被改写。 */
 		const MATH_MARK = "KBMATH";
@@ -172,9 +174,9 @@ window.__ModuleLoader__.load({
 		/** 一条公式的 HTML。写错的公式只红这一条，不牵连整篇文档。 */
 		function mathHtml(item, display) {
 			const tex = String(item.tex || "");
-			const katex = KATEX.instance;
+			const katex = ensureKatex();
 			if (!katex) {
-				// KaTeX 还在路上：先把原文摆出来，别让页面空一拍。
+				// KaTeX 起不来：先把原文摆出来，别让页面空一拍。
 				return (
 					'<span class="kb-math-pending' + (display ? " kb-math-block" : "") + '">' +
 					PiMD.esc(tex) +
@@ -197,41 +199,28 @@ window.__ModuleLoader__.load({
 			}
 		}
 
-		/** 按需加载 KaTeX：没有公式的文档永远不下载它。 */
-		function loadKatex() {
-			if (KATEX.promise) return KATEX.promise;
+		/**
+		 * 第一次用到公式时才把 KaTeX 跑起来。
+		 *
+		 * 运行时随插件内联（build.py 把 vendor/katex 塞进产物），
+		 * 所以这里不发任何请求：页面因此不依赖 CDN，离线也能排公式。
+		 */
+		function ensureKatex() {
+			if (KATEX.state === "ready") return KATEX.instance;
+			if (KATEX.state === "failed") return null;
 			KATEX.state = "loading";
-			KATEX.promise = new Promise((resolve, reject) => {
-				const link = document.createElement("link");
-				link.rel = "stylesheet";
-				link.href = API + "/asset/katex.min.css";
-				document.head.appendChild(link);
-
-				const script = document.createElement("script");
-				script.src = API + "/asset/katex.min.js";
-				script.async = true;
-				script.onload = () => {
-					const instance = window.katex;
-					if (!instance) {
-						reject(new Error("KaTeX 未就绪"));
-						return;
-					}
-					resolve(instance);
-				};
-				script.onerror = () => reject(new Error("KaTeX 加载失败"));
-				document.head.appendChild(script);
-			})
-				.then((instance) => {
+			try {
+				const instance = katexRuntime();
+				if (instance && typeof instance.renderToString === "function") {
 					KATEX.instance = instance;
 					KATEX.state = "ready";
 					return instance;
-				})
-				.catch((error) => {
-					KATEX.state = "failed";
-					KATEX.promise = null;
-					throw error;
-				});
-			return KATEX.promise;
+				}
+			} catch (error) {
+				// 起不来就退回原文显示，不打断阅读。
+			}
+			KATEX.state = "failed";
+			return null;
 		}
 
 		/** 站点视图渲染一段 Markdown：公式先抠出来，排完再补回去。 */
@@ -4043,27 +4032,6 @@ window.__ModuleLoader__.load({
 			);
 			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
 
-			/* ---- 公式：文档里出现公式时才去取 KaTeX，取到后重排一次 ---- */
-			const [mathVersion, setMathVersion] = useState(0);
-			const mathCount = useMemo(() => {
-				if (!doc || !docIsMarkdown) return 0;
-				return extractMath(String(doc.content || "")).items.length;
-			}, [doc, docIsMarkdown]);
-			useEffect(() => {
-				if (!mathCount) return undefined;
-				let alive = true;
-				loadKatex()
-					.then(() => {
-						if (alive) setMathVersion((value) => value + 1);
-					})
-					.catch(() => {
-						// 取不到 KaTeX 就一直用原文形态，不打断阅读。
-					});
-				return () => {
-					alive = false;
-				};
-			}, [mathCount]);
-
 			/* ---- Markdown mode: a plain preview, our tags removed ---- */
 			const markdownHtml = useMemo(() => {
 				if (!doc || !docIsMarkdown) return "";
@@ -4081,7 +4049,7 @@ window.__ModuleLoader__.load({
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
-			}, [doc, docPrefix, docIsMarkdown, mathVersion]);
+			}, [doc, docPrefix, docIsMarkdown]);
 
 			/* ---- HTML mode: split on `#`, then collapse on `##` ---- */
 			const sections = useMemo(() => {
@@ -4135,7 +4103,7 @@ window.__ModuleLoader__.load({
 						},
 					];
 				}
-			}, [doc, docPrefix, docIsMarkdown, mathVersion]);
+			}, [doc, docPrefix, docIsMarkdown]);
 
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);

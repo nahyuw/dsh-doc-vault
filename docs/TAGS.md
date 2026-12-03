@@ -936,9 +936,9 @@ Q2. 批里有 3 个工具，其中 1 个声明 `executionMode: "sequential"`，�
    Markdown 语法，也分得清正文与代码。
 2. **还原在渲染之后**：块级公式若独占一段，会连同包住它的 `<p>` 一起换成
    `<div class="kb-math-block">`；行内公式留在段落里，换成 `<span class="kb-math-inline">`。
-3. **KaTeX 按需加载**：客户端只在文档里真的出现公式时才去取
-   `/doc-vault/asset/katex.min.js` 与 `katex.min.css`（Host 侧从 `vendor/katex/` 提供），
-   字体是 20 个 `woff2`。取不到时公式先显示成原文，取到后重排一次。
+3. **KaTeX 随产物内联**：构建时 `build.py` 把 `vendor/katex/` 的运行时与样式塞进
+   `client.js`，字体转成 data URI。运行时包在函数里，只在文档真的出现公式时才执行一次。
+   页面因此**不依赖 CDN，也不发额外请求**；跑不起来时公式退回显示原文。
 4. **写错的公式不牵连全文**：`throwOnError: false`，KaTeX 把出错的公式标红并附提示。
 
 ---

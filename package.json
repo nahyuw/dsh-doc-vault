@@ -28,8 +28,7 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    ".agents",
-    "vendor/katex"
+    ".agents"
   ],
   "dsh": {
     "bundle": {

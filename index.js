@@ -18,7 +18,6 @@
  * Routes (all under /doc-vault):
  *   GET  /tree            the scanned file list
  *   GET  /file?path=      one document
- *   GET  /asset/<path>    the bundled KaTeX runtime and its web fonts
  *   GET  /config          mode, settings, credential presence (never the token)
  *   POST /config          write the settings
  *   POST /token           validate and store an access token
@@ -3447,53 +3446,6 @@ export function apply(ctx, initialConfig) {
     }
   }
 
-  /**
-   * Serve the files the panel needs to draw a document: the KaTeX runtime and
-   * its web fonts. They live inside the package, so the reader never depends
-   * on a CDN — a knowledge base is often read on a machine without internet.
-   */
-  async function handleAsset(res, url, method) {
-    const raw = url.pathname.slice(ROUTE_PREFIX.length + '/asset/'.length) || ''
-    let asked = ''
-    try {
-      asked = decodeURIComponent(raw)
-    } catch {
-      // A malformed escape is not a path we serve.
-      return json(res, 404, { error: '未知资源' })
-    }
-    // Only the KaTeX copy is published; the rest of the package stays private.
-    if (!asked || asked.includes('..') || asked.startsWith('/')) {
-      return json(res, 404, { error: '未知资源' })
-    }
-    const base = join(PLUGIN_ROOT, 'vendor', 'katex')
-    const target = join(base, asked)
-    if (!isInside(base, target)) return json(res, 404, { error: '未知资源' })
-
-    const types = {
-      '.js': 'text/javascript; charset=utf-8',
-      '.css': 'text/css; charset=utf-8',
-      '.woff2': 'font/woff2',
-    }
-    const ext = target.slice(target.lastIndexOf('.'))
-    const type = types[ext]
-    if (!type) return json(res, 404, { error: '未知资源' })
-
-    try {
-      const buffer = await fs.readFile(target)
-      if (res.destroyed || res.writableEnded) return
-      res.writeHead(200, {
-        'content-type': type,
-        'content-length': buffer.length,
-        // The file name carries no version, so the browser may keep it for a
-        // while — but not forever: a plugin update replaces the same URL.
-        'cache-control': 'public, max-age=600',
-      })
-      res.end(method === 'HEAD' ? undefined : buffer)
-    } catch (error) {
-      json(res, 404, { error: '资源不存在' })
-    }
-  }
-
   /** List one directory for the picker: sub-directories plus files. */
   async function handleBrowse(res, url) {
     const requested = url.searchParams.get('path')
@@ -3710,7 +3662,6 @@ export function apply(ctx, initialConfig) {
 
         try {
           if (method === 'GET' || method === 'HEAD') {
-            if (sub === '/asset/' || sub.startsWith('/asset/')) return await handleAsset(res, url, method)
             if (sub === '/tree' || sub === '/tree/') return await handleTree(res, url)
             if (sub === '/file' || sub === '/file/') return await handleFile(res, url)
             if (sub === '/models' || sub === '/models/') return json(res, 200, await modelCatalog())

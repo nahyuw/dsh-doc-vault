@@ -113,7 +113,7 @@ label: Ch.10 Extension API 全表
 
 ## 公式
 
-LaTeX 公式直接写在正文里，渲染时由内置的 KaTeX 排版（离线可用，不依赖 CDN）：
+LaTeX 公式直接写在正文里，渲染时由内置的 KaTeX 排版（随插件离线分发，不依赖 CDN）：
 
 ```md
 $$

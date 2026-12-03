@@ -387,7 +387,8 @@
 .kb-doc em { color: var(--fg-0); font-style: italic; }
 
 /* ---------------- 公式 ---------------- */
-/* KaTeX 自带排版样式，这里只管它在文档流里的位置：
+/* KaTeX 自带排版样式（build.py 从 vendor/katex 内联，字体已变成 data URI），
+   这里只管它在文档流里的位置：
    块级公式居中、宽的能横向滚，行内公式跟正文基线对齐。 */
 .kb-doc .katex { font-size: 1.05em; }
 .kb-doc .katex-display { margin: 0; }
@@ -396,7 +397,7 @@
   overflow-x: auto; overflow-y: hidden;
 }
 .kb-math-inline { white-space: nowrap; }
-/* KaTeX 还没到位时的样子：先摆出原文，不让页面空一拍。 */
+/* KaTeX 起不来时的样子：先摆出原文，不让页面空一拍。 */
 .kb-math-pending {
   font-family: var(--font-mono); font-size: .88em; color: var(--fg-2);
 }
@@ -404,6 +405,8 @@
 .kb-math-error {
   font-family: var(--font-mono); font-size: .88em; color: var(--danger);
 }
+
+/*__KATEX_CSS__*/
 .kb-table-wrap {
   overflow-x: auto; margin: 16px 0; border-radius: var(--radius);
   border: 1px solid var(--bg-4);

@@ -10,6 +10,9 @@ build.py — 组装 client.js
     vendor/tutorial-template/md.js      Markdown + 自定义标签渲染器
     vendor/tutorial-template/app.js     代码高亮 / 复制按钮
     vendor/tutorial-template/style.css  组件样式
+    vendor/katex/katex.min.js           公式排版运行时（KaTeX）
+    vendor/katex/katex.min.css          公式样式（字体已内联成 data URI）
+    vendor/katex/fonts/*.woff2          公式字体
     src/styles.css                      插件自身样式（含组件样式占位符）
     src/client.src.js                   手写逻辑（含渲染器占位符）
 
@@ -18,10 +21,13 @@ build.py — 组装 client.js
 
 占位符：
     /*__PIMD__*/        内联渲染器
+    /*__KATEX_JS__*/    内联 KaTeX 运行时（调用时才执行）
+    /*__KATEX_CSS__*/   内联 KaTeX 样式（字体已内联成 data URI）
     /*__COMPONENT_CSS__*/  从教程 style.css 提取并限定作用域的组件样式
     /*__STYLES__*/""    src/styles.css 的内容
 """
 
+import base64
 import io
 import os
 import re
@@ -29,6 +35,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TPL = os.path.join(HERE, "vendor", "tutorial-template")
+KATEX = os.path.join(HERE, "vendor", "katex")
 SRC = os.path.join(HERE, "src", "client.src.js")
 STYLES = os.path.join(HERE, "src", "styles.css")
 OUT = os.path.join(HERE, "client.js")
@@ -36,6 +43,8 @@ OUT = os.path.join(HERE, "client.js")
 PIMD_MARK = "/*__PIMD__*/"
 CSS_MARK = "/*__COMPONENT_CSS__*/"
 STYLES_MARK = '/*__STYLES__*/""'
+KATEX_JS_MARK = "/*__KATEX_JS__*/"
+KATEX_CSS_MARK = "/*__KATEX_CSS__*/"
 
 # 需要保留的组件选择器前缀（其余样式不搬）
 KEEP_PREFIXES = [
@@ -162,27 +171,81 @@ def build_css():
     )
 
 
+def build_katex_js():
+    """把 KaTeX 运行时包成一个函数：调用时才执行，不占启动时间。"""
+    js = read(os.path.join(KATEX, "katex.min.js"))
+    # 上游的压缩产物没有版权 banner；MIT 要求保留版权声明，这里补回去。
+    banner = "/*! KaTeX v0.19.1 | MIT License | https://katex.org/ */\n"
+    # 这里插的是代码而不是模板字符串，所以 KaTeX 源码里的反引号与 ${ 无妨；
+    # 产物是否合法交给 node --check 判定。
+    return (
+        "\t\t/* ===== 由 build.py 从 vendor/katex 内联生成，请勿手改 ===== */\n"
+        "\t\t/* KaTeX 是 UMD：浏览器里执行后挂在 window.katex 上。\n"
+        "\t\t   放在函数里是为了不拖慢启动——只有文档真的出现公式时才调用。 */\n"
+        "\t\tfunction katexRuntime() {\n"
+        + banner
+        + js.rstrip("\n")
+        + "\n\t\t\tif (window.katex) return window.katex;\n"
+        "\t\t\ttry {\n"
+        "\t\t\t\tif (typeof module === \"object\" && module && module.exports\n"
+        "\t\t\t\t\t&& module.exports.renderToString) return module.exports;\n"
+        "\t\t\t} catch (e) { /* 没有 module 作用域，走 window.katex */ }\n"
+        "\t\t\treturn null;\n"
+        "\t\t}\n"
+    )
+
+
+def build_katex_css():
+    """KaTeX 样式：字体直接内联成 data URI，页面因此不产生额外请求。"""
+    css = read(os.path.join(KATEX, "katex.min.css"))
+    fonts = os.path.join(KATEX, "fonts")
+
+    def inline_font(match):
+        name = match.group(1)
+        path = os.path.join(fonts, name)
+        if not os.path.exists(path):
+            sys.exit("缺少字体：" + name)
+        with open(path, "rb") as handle:
+            payload = base64.b64encode(handle.read()).decode("ascii")
+        return "url(data:font/woff2;base64,%s)" % payload
+
+    css = re.sub(r"url\(fonts/([A-Za-z0-9._-]+\.woff2)\)", inline_font, css)
+    if "url(fonts/" in css:
+        sys.exit("vendor/katex/katex.min.css 里还有没内联的字体")
+    return css
+
+
 def main():
     src = read(SRC)
     styles = read(STYLES)
     renderer = build_renderer()
     component_css = build_css()
+    katex_js = build_katex_js()
+    katex_css = build_katex_css()
 
     if PIMD_MARK not in src:
         sys.exit("src/client.src.js 里缺少占位符 " + PIMD_MARK)
+    if KATEX_JS_MARK not in src:
+        sys.exit("src/client.src.js 里缺少占位符 " + KATEX_JS_MARK)
     if STYLES_MARK not in src:
         sys.exit("src/client.src.js 里缺少占位符 " + STYLES_MARK)
     if CSS_MARK not in styles:
         sys.exit("src/styles.css 里缺少占位符 " + CSS_MARK)
+    if KATEX_CSS_MARK not in styles:
+        sys.exit("src/styles.css 里缺少占位符 " + KATEX_CSS_MARK)
 
     # CSS 作为模板字符串内联，反引号与 ${ 必须先排除
     if "`" in styles or "${" in styles:
         sys.exit("src/styles.css 里含反引号或 ${，无法作为模板字符串内联")
+    if "`" in katex_css or "${" in katex_css:
+        sys.exit("vendor/katex/katex.min.css 含反引号或 ${，无法内联")
 
-    # 组件样式先填进 styles.css，再整体作为一个模板字符串内联
+    # 组件样式与 KaTeX 样式先填进 styles.css，再整体作为一个模板字符串内联
     styles = styles.replace(CSS_MARK, component_css.rstrip("\n"))
+    styles = styles.replace(KATEX_CSS_MARK, katex_css.rstrip("\n"))
 
     out = src.replace(PIMD_MARK, renderer.rstrip("\n"))
+    out = out.replace(KATEX_JS_MARK, katex_js.rstrip("\n"))
     out = out.replace(STYLES_MARK, "`" + styles + "`")
 
     io.open(OUT, "w", encoding="utf-8").write(out)

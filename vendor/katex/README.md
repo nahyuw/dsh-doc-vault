@@ -24,5 +24,19 @@ KaTeX 的 MIT 许可证允许随包分发，只需保留许可证与版权声明
 | `katex.min.css` | 约 24 KB |
 | `fonts/*.woff2`（20 个） | 约 296 KB |
 
-字体不内联进 CSS：插件的 Host 半边在 `/doc-vault/asset/*` 下按文件提供，
-浏览器按需取 woff2，并可正常缓存。
+## 怎么进到产物里
+
+`build.py` 在构建时把 `katex.min.js` 与 `katex.min.css` 内联进 `client.js`：
+
+- **运行时**包在 `function katexRuntime() { … }` 里，客户端只在文档真的出现公式时
+  才调用一次——270 KB 的脚本不是每篇文档都该付的钱。
+- **样式**里的字体引用被换成 data URI（`url(data:font/woff2;base64,…)`），
+  所以页面不产生额外请求。
+
+上游 `katex.min.js` 没有版权 banner，构建时补上了一份：
+
+```
+/*! KaTeX v0.19.1 | MIT License | https://katex.org/ */
+```
+
+KaTeX 的 MIT 许可证允许随包分发，只需保留许可证与版权声明——同目录的 `LICENSE` 就是。
