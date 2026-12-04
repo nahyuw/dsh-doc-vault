@@ -1011,7 +1011,10 @@ Q2. 批里有 3 个工具，其中 1 个声明 `executionMode: "sequential"`，�
 
 - 所有语法规则来自对 `tutorial-template/assets/md.js`（743 行）的逐行阅读，并在 Node 里
   **实际执行该文件**验证边界行为；27 个章节文件全部渲染一遍，确认无残留标签、无解析失败。
-  插件 `vendor/tutorial-template/md.js` 与模板里的那份 md5 一致，行为相同。
+  插件 `vendor/tutorial-template/md.js` 是从模板复制后**就地修过**的副本（不是 md5 一致的镜像），
+  本地改动只限两类：渲染 `figure` 的 `start` 属性，以及 H1 去重时不再覆盖行数计数器
+  （`var n` 遮蔽会让同一段里第二个 H1 之后的正文整段丢失，2026-12-04 修复）。
+  除这两处外行为与模板一致。
 - 示例全部摘自 `site/chapters/*.md`（每节都标了文件名与行号），只对过长文件做了**明确标注
   的节选**，未改动任何标签写法。
 - `collapse` 在语料中 0 处使用，示例改引自 `tutorial-template/test/sample2.md`，已标注。
