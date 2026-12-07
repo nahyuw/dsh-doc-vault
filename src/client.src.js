@@ -3787,6 +3787,21 @@ window.__ModuleLoader__.load({
 					if (job.status === "running") group.running = true;
 					if (job.status === "queued") group.queued = true;
 					if (job.status === "failed") group.failed = true;
+					// The newest attempt of an article decides how the row reads; an
+					// older failure is history, not the current verdict.
+					if (Number(job.createdAt) > Number(group.latest.createdAt)) group.latest = job;
+				}
+				for (const group of groups.values()) {
+					group.status = group.running
+						? "running"
+						: group.queued
+						? "queued"
+						: group.latest.status === "failed"
+						? "failed"
+						: group.failed
+						? "partial"
+						: "done";
+					group.failure = group.jobs.find((job) => job.status === "failed");
 				}
 				return [...groups.values()];
 			}, [shownWork]);
@@ -4991,13 +5006,7 @@ window.__ModuleLoader__.load({
 											const job = group.latest;
 											const focusInGroup =
 												workFocus && group.jobs.some((entry) => entry.id === workFocus.id);
-											const status = group.running
-												? "running"
-												: group.queued
-												? "queued"
-												: group.failed
-												? "failed"
-												: "done";
+											const status = group.status;
 											return h(
 												"button",
 												{
@@ -5006,7 +5015,11 @@ window.__ModuleLoader__.load({
 													className: "kb-work-row",
 													"data-job": job.id,
 													"data-hot": focusInGroup ? "1" : undefined,
-													title: job.error || t("workSessionLink"),
+													title:
+														job.error ||
+														(status === "partial" && group.failure
+															? group.failure.error || t("workPartial")
+															: t("workSessionLink")),
 													onClick: () => {
 														closeWork();
 														if (openSession) openSession(job.sessionId);
@@ -5039,6 +5052,8 @@ window.__ModuleLoader__.load({
 															? t("workQueued")
 															: status === "done"
 															? t("workDone")
+															: status === "partial"
+															? t("workPartial")
 															: t("workFailed")
 													)
 												),
@@ -5064,6 +5079,9 @@ window.__ModuleLoader__.load({
 																t("workTokens").replace("{n}", formatTokenCount(job.tokens.total))
 														  )
 														: null,
+													job.slow
+															? h("span", { className: "kb-work-note" }, job.note || t("workSlow"))
+															: null,
 													h(
 														"span",
 														{ className: "kb-work-when" },
@@ -5443,6 +5461,8 @@ window.__ModuleLoader__.load({
 				workQueued: "排队中",
 				workDone: "已完成",
 				workFailed: "失败",
+				workPartial: "部分失败",
+				workSlow: "还在进行",
 				workNewDoc: "新建",
 				workRevise: "修订",
 				workRefresh: "刷新",
@@ -5676,6 +5696,8 @@ window.__ModuleLoader__.load({
 				workQueued: "Queued",
 				workDone: "Done",
 				workFailed: "Failed",
+				workPartial: "Partial failure",
+				workSlow: "Still running",
 				workNewDoc: "New",
 				workRevise: "Revise",
 				workRefresh: "Refresh",

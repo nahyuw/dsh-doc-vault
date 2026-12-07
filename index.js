@@ -78,7 +78,21 @@ const MAX_JOBS = 200
 const MAX_DOCS = 800
 const MAX_INTERACTIONS = 120
 // A dispatched Session that never settles is reported instead of waiting forever.
-const WORK_TIMEOUT_MS = 30 * 60 * 1000
+// The soft limit only marks the row as slow — the work is still running. The hard
+// limit reports a failure, but the watcher stays so a late success still lands.
+const WORK_TIMEOUT_MS = minutesFromEnv('DOC_VAULT_WORK_TIMEOUT_MIN', 30 * 60 * 1000)
+const WORK_HARD_TIMEOUT_MS = minutesFromEnv('DOC_VAULT_WORK_HARD_TIMEOUT_MIN', 6 * 60 * 60 * 1000)
+// Verdicts this plugin wrote on its own may be wrong; they are checked against
+// the Session log before anyone believes them.
+const FALSE_VERDICT = [/超过 \d+ 分钟没有结束/, /文档站重启/]
+
+/** Minutes from the environment, in milliseconds; the fallback when it is unset. */
+function minutesFromEnv(name, fallbackMs) {
+  const env = typeof process !== 'undefined' && process && process.env ? process.env : {}
+  const raw = Number(env[name])
+  if (!Number.isFinite(raw) || raw <= 0) return fallbackMs
+  return raw * 60 * 1000
+}
 const AUTH_MODES = ['token', 'deploy-key', 'none']
 const DEFAULT_AUTH = 'token'
 const API_BASE = 'https://api.github.com'
@@ -681,7 +695,11 @@ export function apply(ctx, initialConfig) {
   const JOBS = []
   /** Sessions still working, so the list can show their usage before they settle. */
   const LIVE_WORK = new Map()
+  /** Jobs this process dispatched; they are not leftovers to be reconciled. */
+  const PENDING_JOBS = new Set()
   let jobsLoaded = false
+  /** A reconcile pass is running; one at a time so verdicts do not race. */
+  let reconciling = false
   /** Serialized writer: a burst of updates must not interleave in one file. */
   let jobsWrite = Promise.resolve()
 
@@ -740,16 +758,9 @@ export function apply(ctx, initialConfig) {
     } catch {
       /* first run, or a list that is not JSON */
     }
-    let orphaned = false
-    for (const job of JOBS) {
-      if (job.status !== 'running' && job.status !== 'queued') continue
-      const wasQueued = job.status === 'queued'
-      job.status = 'failed'
-      job.error = wasQueued ? '文档站重启，排队的任务没有执行' : '文档站重启，这次工作没有完成'
-      job.updatedAt = Date.now()
-      orphaned = true
-    }
-    if (orphaned) void persistJobs()
+    // A job still marked running may simply have outlived the site. Failing it
+    // here would invent a failure; reconcileJobs() reads the Session log and
+    // settles it from what really happened.
     return JOBS
   }
 
@@ -1016,6 +1027,7 @@ export function apply(ctx, initialConfig) {
     }
     JOBS.unshift(job)
     if (JOBS.length > MAX_JOBS) JOBS.length = MAX_JOBS
+    PENDING_JOBS.add(job.id)
     void persistJobs()
     return job
   }
@@ -1088,31 +1100,80 @@ export function apply(ctx, initialConfig) {
   }
 
   /**
-   * How one dispatched Session went, read from the log it wrote: why it ended
-   * badly (if it did) and what it spent, summed over its model steps.
+   * How one dispatched Session went, read from the log it wrote: why the turn
+   * ended badly (if it did) and what that turn spent.
+   * A job owns one turn: the first turn the Session started after the job
+   * began. A later turn is a later request on the same article, not this job.
    */
-  function readWorkLog(work, fromSeq) {
-    let failure = ''
-    const tokens = { input: 0, output: 0, cache: 0, total: 0 }
-    for (const event of work.session.snapshotEvents(fromSeq)) {
-      if (event.type === 'turn/end') {
-        const reason = (event.data && event.data.reason) || {}
-        if (reason.kind === 'error') failure = (reason.error && reason.error.message) || '模型调用失败'
-        else if (reason.kind === 'aborted') failure = '这次工作被中止了'
-        else if (reason.kind === 'max-tokens') failure = '模型输出达到长度上限'
-      } else if (event.type === 'assistant/message') {
-        const usage = event.data && event.data.usage
-        if (!usage) continue
-        const input = Number(usage.inputTokens) || 0
-        const output = Number(usage.outputTokens) || 0
-        tokens.input += input
-        tokens.output += output
-        tokens.cache += Number(usage.cacheReadTokens) || 0
-        // Each step bills its whole prompt again; the total is the honest figure.
-        tokens.total += Number(usage.totalTokens) || input + output
+  function summarizeEvents(events, options) {
+    const opts = options || {}
+    const fromSeq = Number(opts.fromSeq) || 0
+    const sinceTime = Number(opts.sinceTime) || 0
+    const list = Array.isArray(events) ? events : []
+    let turn = 0
+    let startAt = -1
+    let endAt = -1
+    for (let i = 0; i < list.length; i += 1) {
+      const event = list[i]
+      if (event.type === 'turn/start') {
+        if (turn) continue
+        const seq = Number(event.seq) || 0
+        const time = Number(event.time) || 0
+        if (fromSeq && seq < fromSeq) continue
+        if (!fromSeq && sinceTime && time < sinceTime) continue
+        turn = Number(event.data && event.data.turn) || 0
+        startAt = i
+        continue
+      }
+      if (event.type !== 'turn/end') continue
+      const number = Number(event.data && event.data.turn) || 0
+      if (!turn) {
+        // The window starts in the middle of a turn: that turn is the job's.
+        turn = number
+        startAt = 0
+        endAt = i
+      } else if (number === turn && endAt < 0) {
+        endAt = i
       }
     }
-    return { failure, tokens }
+    let failure = ''
+    let ended = endAt >= 0
+    let completed = false
+    if (ended) {
+      const data = list[endAt].data || {}
+      const reason = data.reason || {}
+      if (reason.kind === 'error') {
+        failure = (reason.error && reason.error.message) || '模型调用失败'
+      } else if (reason.kind === 'aborted') {
+        failure = '这次工作被中止了'
+      } else if (reason.kind === 'max-tokens') {
+        failure = '模型输出达到长度上限'
+      } else {
+        failure = ''
+        completed = true
+      }
+    }
+    const tokens = { input: 0, output: 0, cache: 0, total: 0 }
+    for (let i = Math.max(startAt, 0); i < list.length; i += 1) {
+      if (endAt >= 0 && i >= endAt) break
+      const event = list[i]
+      if (event.type !== 'assistant/message') continue
+      const usage = event.data && event.data.usage
+      if (!usage) continue
+      const input = Number(usage.inputTokens) || 0
+      const output = Number(usage.outputTokens) || 0
+      tokens.input += input
+      tokens.output += output
+      tokens.cache += Number(usage.cacheReadTokens) || 0
+      // Each step bills its whole prompt again; the total is the honest figure.
+      tokens.total += Number(usage.totalTokens) || input + output
+    }
+    return { failure, tokens, ended, completed, turn }
+  }
+
+  /** The same reading, from a Session that is still in memory. */
+  function readWorkLog(work, fromSeq, sinceTime) {
+    return summarizeEvents(work.session.snapshotEvents(fromSeq), { fromSeq, sinceTime })
   }
 
   /** Live usage of a Session that is still working, for the list's running rows. */
@@ -1121,36 +1182,102 @@ export function apply(ctx, initialConfig) {
   }
 
   /**
+   * The same reading, from a Session that only exists on disk: the site was
+   * restarted while the work was running, so the log is the only witness.
+   * null means 'cannot tell yet'; { missing: true } means there is no log.
+   */
+  async function readStoredLog(sessionId, fromSeq, sinceTime) {
+    let persistence = null
+    try {
+      persistence = ctx.get('sessionPersistence')
+    } catch {
+      return null
+    }
+    if (!persistence || typeof persistence.open !== 'function') return null
+    let handle = null
+    try {
+      handle = await persistence.open(sessionId, 'read')
+      const result = await handle.read(Number(fromSeq) || 0)
+      return summarizeEvents((result && result.events) || [], { fromSeq, sinceTime })
+    } catch (error) {
+      if (error && error.name === 'SessionPersistenceNotFoundError') return { missing: true }
+      console.warn('[doc-vault] 会话日志读不到：', error && error.message)
+      return null
+    } finally {
+      if (handle) {
+        try {
+          await handle.close()
+        } catch {
+          /* closing a read handle cannot lose anything */
+        }
+      }
+    }
+  }
+
+  /** Read a job's log: the live Session first, the stored one next. */
+  async function readJobLog(job) {
+    const fromSeq = Number(job.fromSeq) || 0
+    const sinceTime = Number(job.createdAt) || 0
+    try {
+      const sessions = ctx.get('sessions')
+      const live = sessions && typeof sessions.get === 'function' ? sessions.get(job.sessionId) : undefined
+      if (live) return summarizeEvents(live.snapshotEvents(fromSeq), { fromSeq, sinceTime })
+    } catch (error) {
+      console.warn('[doc-vault] 会话读不到：', error && error.message)
+    }
+    return readStoredLog(job.sessionId, fromSeq, sinceTime)
+  }
+
+  /**
    * Settle one job in the background: the page already got its Session id, so
    * nothing here may throw into the HTTP handler.
+   * The soft limit only marks the row as slow — the work is still going. The
+   * hard limit reports a failure but keeps the watcher, so a late success
+   * replaces that verdict instead of hiding behind it.
    */
   function watchWork(job, work, fromSeq, options) {
     const opts = options || {}
+    if (LIVE_WORK.has(job.id)) return
     LIVE_WORK.set(job.id, { work, fromSeq })
+    const slowMinutes = Math.round(WORK_TIMEOUT_MS / 60000)
+    const hardMinutes = Math.round(WORK_HARD_TIMEOUT_MS / 60000)
+    let settled = false
+    let softTimer = null
+    let hardTimer = null
+    const clearTimers = () => {
+      if (softTimer) clearTimeout(softTimer)
+      if (hardTimer) clearTimeout(hardTimer)
+      softTimer = null
+      hardTimer = null
+    }
     const settle = (async () => {
-      let timedOut = false
-      await Promise.race([
-        work.agent.whenIdle(),
-        new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            timedOut = true
-            resolve()
-          }, WORK_TIMEOUT_MS)
-          if (timer.unref) timer.unref()
-        }),
-      ])
-      if (timedOut) {
-        const tokens = tokenUsageOf(work, fromSeq)
-        await patchJob(job.id, {
-          status: 'failed',
-          error: '超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟没有结束',
-          tokens,
-        })
-        await settleInteraction(job, 'failed', '超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟没有结束')
-        return
-      }
-      const { failure, tokens } = readWorkLog(work, fromSeq)
-      await patchJob(job.id, failure ? { status: 'failed', error: failure, tokens } : { status: 'done', tokens })
+      softTimer = setTimeout(() => {
+        void patchJob(job.id, { slow: true, note: '超过 ' + slowMinutes + ' 分钟还在进行' })
+      }, WORK_TIMEOUT_MS)
+      if (softTimer.unref) softTimer.unref()
+      hardTimer = setTimeout(() => {
+        void (async () => {
+          if (settled) return
+          await patchJob(job.id, {
+            status: 'failed',
+            error: '超过 ' + hardMinutes + ' 分钟没有结束',
+            slow: true,
+            note: '超过 ' + hardMinutes + ' 分钟还在进行',
+          })
+          await settleInteraction(job, 'failed', '超过 ' + hardMinutes + ' 分钟没有结束')
+        })()
+      }, WORK_HARD_TIMEOUT_MS)
+      if (hardTimer.unref) hardTimer.unref()
+      await work.agent.whenIdle()
+      if (settled) return
+      settled = true
+      clearTimers()
+      const summary = summarizeEvents(work.session.snapshotEvents(fromSeq), { fromSeq, sinceTime: job.createdAt })
+      // A turn that never ended is not a success, however quiet the log looks.
+      const failure = summary.failure || (summary.ended ? '' : '这次工作没有结束')
+      await patchJob(job.id, failure
+        ? { status: 'failed', error: failure, tokens: summary.tokens, slow: false }
+        : { status: 'done', tokens: summary.tokens, slow: false })
       await settleInteraction(job, failure ? 'failed' : 'done', failure)
       // The agent wrote files behind the panel's back; rescan so the open page
       // and the commit button see them without a manual refresh.
@@ -1161,16 +1288,19 @@ export function apply(ctx, initialConfig) {
       }
       if (typeof opts.onSettled === 'function') {
         try {
-          await opts.onSettled(job, { failure, tokens })
+          await opts.onSettled(job, { failure, tokens: summary.tokens })
         } catch (error) {
           console.warn('[doc-vault] 收尾没有完成：', error && error.message)
         }
       }
     })().catch(async (error) => {
-      await patchJob(job.id, { status: 'failed', error: String((error && error.message) || error) })
+      settled = true
+      clearTimers()
+      await patchJob(job.id, { status: 'failed', error: String((error && error.message) || error), slow: false })
       await settleInteraction(job, 'failed', String((error && error.message) || error))
     }).finally(() => {
       LIVE_WORK.delete(job.id)
+      PENDING_JOBS.delete(job.id)
     })
     void settle
   }
@@ -1184,9 +1314,119 @@ export function apply(ctx, initialConfig) {
     patchInteraction(doc, job.interactionId, error ? { status, error } : { status })
   }
 
+  /**
+   * Jobs this plugin judged on its own may be wrong: a timeout that fired while
+   * the agent kept working, or a restart that marked a live job as failed. The
+   * Session log is the witness; read it and correct the verdict.
+   */
+  function needsReconcile(job) {
+    if (!job) return false
+    if (PENDING_JOBS.has(job.id)) return false
+    if (job.status === 'running' || job.status === 'queued') return true
+    if (job.status !== 'failed') return false
+    if (job.reconciledAt) return false
+    const error = String(job.error || '')
+    return FALSE_VERDICT.some((pattern) => pattern.test(error))
+  }
+
+  /** The live agent of a Session, if one is still around. */
+  function liveAgentFor(sessionId) {
+    try {
+      const agents = ctx.get('agents')
+      if (!agents || typeof agents.get !== 'function') return null
+      return agents.get(sessionId) || null
+    } catch {
+      return null
+    }
+  }
+
+  /** Settle one job from what its log says; true when it got a verdict. */
+  async function reconcileJob(job) {
+    if (!needsReconcile(job)) return true
+    if (LIVE_WORK.has(job.id)) return true
+    const fromSeq = Number(job.fromSeq) || 0
+    if (job.status === 'queued') {
+      // A queued turn never went out, so it has no log of its own to read.
+      const error = '文档站重启，排队的任务没有执行'
+      PENDING_JOBS.delete(job.id)
+      await patchJob(job.id, { status: 'failed', error, reconciledAt: Date.now() })
+      await settleInteraction(job, 'failed', error)
+      return true
+    }
+    // A job from an older install may not know where its turn began; the whole
+    // log is read then, and the turn it started after the job is its own.
+    const summary = await readJobLog(job)
+    if (!summary) {
+      // The log cannot be read yet. A job that has been stuck for half a day
+      // really did not finish, so it gets a verdict instead of running forever.
+      const touched = Number(job.updatedAt) || Number(job.createdAt) || 0
+      if (touched && Date.now() - touched > 12 * 60 * 60 * 1000) {
+        const error = job.status === 'failed' ? String(job.error || '这次工作没有结束') : '这次工作没有结束'
+        PENDING_JOBS.delete(job.id)
+        await patchJob(job.id, { status: 'failed', error, reconciledAt: Date.now() })
+        await settleInteraction(job, 'failed', error)
+        return true
+      }
+      return false
+    }
+    if (summary.missing) {
+      const error = '这次工作没有留下记录'
+      PENDING_JOBS.delete(job.id)
+      await patchJob(job.id, { status: 'failed', error, reconciledAt: Date.now() })
+      await settleInteraction(job, 'failed', error)
+      return true
+    }
+    if (summary.failure) {
+      PENDING_JOBS.delete(job.id)
+      await patchJob(job.id, { status: 'failed', error: summary.failure, tokens: summary.tokens, reconciledAt: Date.now() })
+      await settleInteraction(job, 'failed', summary.failure)
+      return true
+    }
+    if (summary.completed) {
+      PENDING_JOBS.delete(job.id)
+      await patchJob(job.id, { status: 'done', tokens: summary.tokens, slow: false, reconciledAt: Date.now() })
+      await settleInteraction(job, 'done', '')
+      return true
+    }
+    // The turn is still open: hand the job back to a watcher when the agent is
+    // alive, otherwise the work really did not finish.
+    const agent = liveAgentFor(job.sessionId)
+    if (agent && agent.session) {
+      watchWork(job, { session: agent.session, agent }, fromSeq)
+      return true
+    }
+    const error = '文档站重启，这次工作没有结束'
+    PENDING_JOBS.delete(job.id)
+    await patchJob(job.id, { status: 'failed', error, reconciledAt: Date.now() })
+    await settleInteraction(job, 'failed', error)
+    return true
+  }
+
+  /** One pass over the jobs that need a second look; safe to call often. */
+  async function reconcileJobs() {
+    if (reconciling) return
+    reconciling = true
+    try {
+      const list = await loadJobs()
+      for (const job of list.slice()) {
+        if (!needsReconcile(job)) continue
+        if (LIVE_WORK.has(job.id)) continue
+        try {
+          await reconcileJob(job)
+        } catch (error) {
+          console.warn('[doc-vault] 复核没有完成：', error && error.message)
+        }
+      }
+    } finally {
+      reconciling = false
+    }
+  }
+
   /** The drawer's data: newest first, with live usage for whatever still runs. */
   async function handleJobs(res) {
     const list = await loadJobs()
+    // A verdict this plugin wrote on its own may be wrong; the log decides.
+    await reconcileJobs()
     const jobs = list.slice(0, 100).map((job) => {
       const live = LIVE_WORK.get(job.id)
       if (!live) return job
@@ -1499,6 +1739,8 @@ export function apply(ctx, initialConfig) {
   void migrateDataDir().then(() => {
     void loadLastCheck()
     void scan()
+    // Jobs left running by the previous run are not failures yet; the log decides.
+    void loadJobs().then(() => reconcileJobs())
   })
 
   /** Clone or update the active repository; a local directory needs no sync. */
@@ -2359,7 +2601,7 @@ export function apply(ctx, initialConfig) {
           connection: 'keep-alive',
           'x-accel-buffering': 'no',
         })
-        res.write('data: ' + JSON.stringify({ error: '排队超过 30 分钟仍没有轮到，已取消' }) + '\n\n')
+        res.write('data: ' + JSON.stringify({ error: '排队超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟仍没有轮到，已取消' }) + '\n\n')
         res.end()
         return
       }
@@ -2758,7 +3000,7 @@ export function apply(ctx, initialConfig) {
           throw new Error('文档会话已不存在，无法执行这次修订')
         }
         const idle = await waitAgentIdle(live.agent, WORK_TIMEOUT_MS)
-        if (!idle) throw new Error('排队超过 30 分钟仍没有轮到执行，已取消')
+        if (!idle) throw new Error('排队超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟仍没有轮到执行，已取消')
         const fromSeq = await deliverPrompt(live.agent, prompt)
         await patchJob(job.id, { fromSeq, status: 'running' })
         patchInteraction(live.doc, interaction.id, { fromSeq, status: 'running' })

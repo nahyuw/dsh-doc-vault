@@ -539,6 +539,7 @@
 .kb-work-status[data-status="queued"] { color: var(--fg-3); }
 .kb-work-status[data-status="done"] { color: var(--ok); }
 .kb-work-status[data-status="failed"] { color: var(--danger); }
+.kb-work-status[data-status="partial"] { color: var(--warn); }
 .kb-work-name {
   font-weight: 700; color: var(--fg-0);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -552,6 +553,7 @@
   flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--accent-2);
 }
 .kb-work-when { margin-left: auto; flex: none; }
+.kb-work-note { flex: none; color: var(--warn); }
 
 
 /* ---------------- picker ---------------- */
