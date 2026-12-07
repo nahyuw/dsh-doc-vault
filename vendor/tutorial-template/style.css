@@ -781,24 +781,57 @@ pre code {
 .cards.ev .cd {
 	background: var(--fg-3);
 }
-.cards.ev .card:nth-child(1) .cd {
-	background: var(--info);
-}
-.cards.ev .card:nth-child(2) .cd {
-	background: var(--ok);
-}
-.cards.ev .card:nth-child(3) .cd {
-	background: var(--fg-3);
-}
-.cards.ev .card:nth-child(4) .cd {
-	background: var(--accent);
-}
 
 .callout.note {
 	border-left-color: var(--fg-3);
 }
 .callout.note .co-title {
 	color: var(--fg-2);
+}
+
+/* 证据分级四档（日报用）：事实 / 自述 / 转述 / 推断 */
+.callout.evidence {
+	border-left-color: var(--info);
+	background: var(--info-dim);
+}
+.callout.evidence .co-title {
+	color: var(--info);
+}
+
+.callout.claim {
+	border-left-color: var(--ok);
+	background: var(--ok-dim);
+}
+.callout.claim .co-title {
+	color: var(--ok);
+}
+
+.callout.relay {
+	border-left-color: var(--fg-3);
+	background: transparent;
+}
+.callout.relay .co-title {
+	color: var(--fg-2);
+}
+
+.callout.inference {
+	border-left-color: var(--accent);
+	background: var(--accent-dim);
+}
+.callout.inference .co-title {
+	color: var(--accent-2);
+}
+
+/* 连续同等级证据块：上下连成一条，去掉中间的缝与重复边框 */
+.callout.cont-top {
+	margin-top: -16px;
+	border-top: 0;
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+}
+.callout.cont-bot {
+	border-bottom-left-radius: 0;
+	border-bottom-right-radius: 0;
 }
 
 /* ============================================================
@@ -1188,6 +1221,20 @@ td code {
 .card code {
 	font-size: 0.8em;
 	white-space: normal;
+}
+
+/* 卡片组变体：按序号分色（如 cards ev） */
+.cards.ev .card:nth-child(1) .cd {
+	background: var(--info);
+}
+.cards.ev .card:nth-child(2) .cd {
+	background: var(--ok);
+}
+.cards.ev .card:nth-child(3) .cd {
+	background: var(--fg-3);
+}
+.cards.ev .card:nth-child(4) .cd {
+	background: var(--accent);
 }
 
 /* ============================================================

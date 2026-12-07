@@ -105,7 +105,7 @@ label: Ch.10 Extension API 全表
 | `hero` | 首页头条，可内嵌 `stats` |
 | `stats` | 统计数字行 |
 | `toc` | 目录卡片（双栏） |
-| `callout` | 提示框，五种语气：`concept` `trap` `practice` `note` `deep` |
+| `callout` | 提示框，五种语气：`concept` `trap` `practice` `note` `deep`；另有证据分级四档 `evidence` `claim` `relay` `inference` |
 | `collapse` | 可折叠块 |
 | `cards` | 卡片组 |
 | `quiz` + `answer` | 自测题与答案 |
