@@ -750,6 +750,50 @@ pre code {
 	color: var(--accent-2);
 }
 
+.callout.evidence {
+	border-left-color: var(--info);
+	background: var(--info-dim);
+}
+.callout.evidence .co-title {
+	color: var(--info);
+}
+.callout.claim {
+	border-left-color: var(--ok);
+	background: var(--ok-dim);
+}
+.callout.claim .co-title {
+	color: var(--ok);
+}
+.callout.relay {
+	border-left-color: var(--fg-3);
+	background: transparent;
+}
+.callout.relay .co-title {
+	color: var(--fg-2);
+}
+.callout.inference {
+	border-left-color: var(--accent);
+	background: var(--accent-dim);
+}
+.callout.inference .co-title {
+	color: var(--accent-2);
+}
+.cards.ev .cd {
+	background: var(--fg-3);
+}
+.cards.ev .card:nth-child(1) .cd {
+	background: var(--info);
+}
+.cards.ev .card:nth-child(2) .cd {
+	background: var(--ok);
+}
+.cards.ev .card:nth-child(3) .cd {
+	background: var(--fg-3);
+}
+.cards.ev .card:nth-child(4) .cd {
+	background: var(--accent);
+}
+
 .callout.note {
 	border-left-color: var(--fg-3);
 }
