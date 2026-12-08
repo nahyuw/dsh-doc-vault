@@ -525,6 +525,33 @@ function looksBinary(buffer) {
   return false
 }
 
+/**
+ * A Markdown file can opt out of the site listing with \`hidden: true\` in its
+ * frontmatter. An agent-facing rules file (a daily-report spec, say) still
+ * belongs in the repo but should not show up as a reader-facing page.
+ * Only the head of the file is read; a file whose frontmatter does not close
+ * inside that window stays visible.
+ */
+async function isHiddenDoc(full) {
+  let head
+  try {
+    const fd = await fs.open(full, 'r')
+    try {
+      const buf = Buffer.alloc(4096)
+      const { bytesRead } = await fd.read(buf, 0, buf.length, 0)
+      head = buf.subarray(0, bytesRead).toString('utf8')
+    } finally {
+      await fd.close()
+    }
+  } catch {
+    return false
+  }
+  if (!head.startsWith('---')) return false
+  const end = head.indexOf('\n---', 3)
+  if (end < 0) return false
+  return /^[ \t]*hidden[ \t]*:[ \t]*true[ \t\r]*$/m.test(head.slice(0, end))
+}
+
 async function scanRoot(root) {
   const files = []
   let truncated = false
@@ -562,6 +589,7 @@ async function scanRoot(root) {
         continue
       }
       if (!entry.isFile()) continue
+      if (MARKDOWN_EXT.test(entry.name) && (await isHiddenDoc(full))) continue
 
       try {
         const stat = await fs.stat(full)
