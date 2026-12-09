@@ -50,7 +50,16 @@ bigdata/streaming/papers/xxx.md
 
 归档文件名：`.inbox/YYYY-MM-DD-<论文-slug>-research.md`，frontmatter 写 `doc:` 指向文章路径。
 
-## 5. 入库前
+## 5. 开头与原文的固定样式
+
+- 章节：第一章写成 `# 1 结论与初见印象`（结论在前，初见印象在后，小节连续编号 1.1、1.2…），
+  第二层从 `# 2` 开始。
+- 论文地址：H1 之后紧跟一行 `**论文地址**：[arXiv:xxxx.xxxxx](…) · [官方 PDF](…) ·
+  [DOI …](…)`；有 arXiv 就把 arXiv 放第一个，确实没有预印本写「无 arXiv 预印本」。
+- 原文引用：一律写成 `<!-- callout concept|◈ 原文引用 -->` + 空行 + `> 原文行` + 空行 +
+  `<!-- /callout -->`。裸的 `>` 引用块在文档站渲染成导语段落（`p.lead`），读者看不出是论文原话。
+
+## 6. 入库前
 
 1. 查 `CATALOG.md`：有没有能容纳这篇的已有文章（扩写优先于新建）。
 2. frontmatter 只留 6 个字段：`title` / `tags` / `created` / `updated` / `scope` / `genre`。
