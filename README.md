@@ -107,7 +107,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
 | [docs/RELEASE.md](docs/RELEASE.md) | **发版流程**：改索引、两次提交、常见坑 |
-| [.agents/skills/](.agents/skills/) | 四个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`repo-teardown`（拆解开源项目）、`research-report`（调研主题写成报告） |
+| [.agents/skills/](.agents/skills/) | 五个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`repo-teardown`（拆解开源项目）、`research-report`（调研主题写成报告）、`paper-guide`（精读论文写成导读） |
 
 ## 装上写作 Skill
 
@@ -126,7 +126,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 
 文档站自己开会话时不会把这些内容抄进提示词：消息里只写「先读
 [`.agents/AGENTS.md`](.agents/AGENTS.md)」，由它指引会话去读前两个 Skill、
-再读文档库自己的 `AGENTS.md`；后两个按任务需要再加载。改技能或改这份说明，下一次发起的工作就生效。
+再读文档库自己的 `AGENTS.md`；后三个按任务需要再加载。改技能或改这份说明，下一次发起的工作就生效。
 
 `.agents/AGENTS.md` 是**每次必读**的入口，所以只放「选择与底线」：一张体裁速查表
 （读者要什么 / 什么时候选它 / 前期研究与产出）和六条任何体裁都要守的底线
