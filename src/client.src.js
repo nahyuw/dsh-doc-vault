@@ -982,10 +982,14 @@ window.__ModuleLoader__.load({
 		 * Scan the rendered body for elements that carry a border or a tinted
 		 * background without being one of the known components. Such an element
 		 * means a host stylesheet leaked in and the page reads cramped.
+		 *
+		 * Every hit is reported: the badge shows the real count and the tooltip
+		 * lists one line per hit, so a whitelist gap shows its full size instead
+		 * of being flattened to a four-entry sample.
 		 */
 		function auditBodyStyles(root) {
 			if (!root || !root.querySelectorAll) return [];
-			const KNOWN = /\b(table|codeblock|figure|fig-|callout|toc|co-|collapse|cards|card-|quiz|qa-|q-|codeblock-head|pre|code|ch-meta|stats|st\b|hero|ng-|kb-)/;
+			const KNOWN = /\b(table|codeblock|figure|fig-|callout|toc|co-|collapse|cards|card\b|card-|quiz|qa-|q-|codeblock-head|pre|code|ch-meta|stats|st\b|hero|ng-|nd-|edge\b|kb-)/;
 			const found = [];
 			const nodes = root.querySelectorAll(".kb-doc *");
 			for (let i = 0; i < nodes.length; i++) {
@@ -1008,7 +1012,6 @@ window.__ModuleLoader__.load({
 							" radius=" + cs.borderRadius
 					);
 				}
-				if (found.length >= 4) break;
 			}
 			return found;
 		}
@@ -4124,13 +4127,17 @@ window.__ModuleLoader__.load({
 			const [activeBlock, setActiveBlock] = useState(-1);
 			/**
 			 * The section that carries the document's own title: the first `#`
-			 * when it names the document. It is the cover page, not a chapter,
-			 * so the outline lists it apart and the chapter count skips it.
+			 * when it names the document, or the hero page that opens it. It is
+			 * the cover page, not a chapter, so the outline lists it apart and the
+			 * chapter count skips it.
 			 */
 			const coverIndex = useMemo(() => {
 				if (!sections.length) return -1;
 				const first = sections[0];
-				if (!first || !first.title || first.isHero) return -1;
+				if (!first || !first.title) return -1;
+				// A hero section IS the title page: it carries the document's title
+				// in its hero block, so it is a cover rather than a chapter.
+				if (first.isHero) return 0;
 				const meta = parseFrontmatter(doc && doc.content ? doc.content : "");
 				const title = (meta && meta.title) || "";
 				if (title && !sameTitle(first.title, title)) return -1;

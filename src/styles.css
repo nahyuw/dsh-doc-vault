@@ -972,6 +972,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  /* This column is the part that gives up space when the title is long, so
+     it has to be allowed to shrink below its content width. */
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -985,6 +988,11 @@
 .kb-next-title {
   font-weight: 600;
   color: var(--fg-0);
+  /* The previous button right-aligns its text, so the title is sized by its
+     own content: without this clamp it keeps its full width, the ellipsis
+     never kicks in, and a long chapter name spills out of the button. */
+  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
