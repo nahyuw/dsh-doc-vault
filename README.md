@@ -111,7 +111,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 
 ## 装上写作 Skill
 
-`.agents/skills/` 下有四个 DSH Skill：
+`.agents/skills/` 下有五个 DSH Skill：
 
 | Skill | 管什么 |
 |---|---|
@@ -119,6 +119,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | `doc-vault-markdown` | 本插件的渲染规范、组件语法，以及已发布仓库的分支 + PR 更新流程。 |
 | `repo-teardown` | 拆解一个 GitHub 仓库并写成一篇解析文章：取证 → 第一性原理 → 架构分章 → 二次开发路线 → 用组件组织阅读体验。**按需加载**：只在用户要「拆解 / 解析某个 repo」时才读。 |
 | `research-report` | 调研一个主题并写成一篇带出处、带判断的报告：立检索问题 → 采集筛选 → 交叉验证 → 报告体裁成文。**按需加载**：只在用户要「调研 / 研究某个主题」时才读。 |
+| `paper-guide` | 精读一篇论文并写成导读：两层结构（初见印象 + 精读对照块）、原文锚点与三色标签、翻译纪律、论文导读的落库约定。**按需加载**：只在用户要「精读 / 导读 / 解析一篇论文」时才读。 |
 
 它们放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录，
 **在本仓库里开会话时自动就能看到**，不需要复制。
@@ -139,6 +140,7 @@ cp -R .agents/skills/writing-technical-docs <你的项目>/.agents/skills/
 cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 cp -R .agents/skills/repo-teardown <你的项目>/.agents/skills/
 cp -R .agents/skills/research-report <你的项目>/.agents/skills/
+cp -R .agents/skills/paper-guide <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```
 
