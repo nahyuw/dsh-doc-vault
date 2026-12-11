@@ -1277,14 +1277,48 @@ td code {
 }
 
 .quiz-body details.ans > summary {
-	color: var(--fg-2);
-	font-size: 12.3px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0 0 8px;
+	padding: 4px 10px 4px 8px;
+	width: auto;
+	border: 1px solid var(--accent-line);
+	border-radius: 999px;
+	background: var(--accent-dim);
+	color: var(--accent-2);
+	font-size: 12px;
 	font-weight: 500;
 	font-family: var(--font-mono);
+	list-style: none;
+	cursor: pointer;
+	transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.quiz-body details.ans > summary::-webkit-details-marker {
+	display: none;
+}
+
+.quiz-body details.ans > summary::before {
+	content: "▸";
+	font-size: 11px;
+	line-height: 1;
+	transition: transform 0.15s ease;
+}
+
+.quiz-body details.ans[open] > summary::before {
+	transform: rotate(90deg);
+}
+
+.quiz-body details.ans > summary:hover {
+	background: var(--bg-2);
+	border-color: var(--accent);
 }
 
 .quiz-body details.ans[open] > summary {
 	color: var(--ok);
+	border-color: var(--ok-dim);
+	background: var(--ok-dim);
 }
 
 /* ============================================================
@@ -1320,6 +1354,29 @@ td code {
 	color: var(--fg-1);
 	max-width: 740px;
 	line-height: 1.8;
+}
+
+.stats {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 28px;
+	margin: 16px 0;
+}
+
+.stats .st .n {
+	font-size: 22px;
+	font-weight: 700;
+	color: var(--fg-0);
+	font-family: var(--font-mono);
+	line-height: 1.25;
+}
+
+.stats .st .l {
+	font-size: 11px;
+	color: var(--fg-3);
+	font-family: var(--font-mono);
+	text-transform: uppercase;
+	letter-spacing: 0.6px;
 }
 
 .hero .stats {
