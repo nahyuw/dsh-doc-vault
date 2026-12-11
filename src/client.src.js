@@ -4153,7 +4153,9 @@ window.__ModuleLoader__.load({
 				try {
 					const meta = parseFrontmatter(doc.content);
 					const header = frontmatterHtml(meta, false);
-					return splitSections(doc.content).map((section, index) => {
+					const sectionList = splitSections(doc.content);
+					const outline = sectionList.map((s) => s.title).filter(Boolean);
+					return sectionList.map((section, index) => {
 						const blocks = splitBlocks(section.lines);
 						// A hero section lost its `#` heading to the section split;
 						// put it back so renderHero can promote it to the h1.
@@ -4173,6 +4175,7 @@ window.__ModuleLoader__.load({
 								pid: docPrefix + "-s" + index + "b" + blockIndex,
 								footnotes: docFootnotes,
 								labels: renderLabels,
+								outline,
 							}),
 						}));
 

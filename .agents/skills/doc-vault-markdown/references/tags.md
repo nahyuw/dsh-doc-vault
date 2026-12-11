@@ -869,6 +869,10 @@ Nvidia 在 12 月 9 日提交了 8-K[^nvda]。
 | `> [!NOTE]` 等 | GitHub Alerts，自动变提示框 |
 | `:::tip 标题` … `:::` | 容器写法，自动变提示框；`:::details` 变折叠块 |
 | `[^id]` + `[^id]: 说明` | 脚注 |
+| `![图](a.png){width=60%}` | 图片指定宽度 |
+| `:rocket:` 等短码 | Emoji（只认内置表） |
+| `<details><summary>标题</summary>…</details>` | 原生折叠块，内部 Markdown 照常渲染 |
+| 单独一行 `[TOC]` | 用整篇章标题生成目录卡 |
 
 **界面文案语言**：设置里的「渲染语言」切中文 / English，只影响组件固定文案，不影响写作。
 

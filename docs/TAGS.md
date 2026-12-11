@@ -1166,6 +1166,10 @@ pip install dsh
 | 高亮 | `==文字==` | 渲染成 `<mark>` 底色标记 |
 | 定义列表 | 术语一行，下一行以 `: ` 开头 | 渲染成 `<dl><dt><dd>` |
 | 标题自定义 id | `### 标题 {#anchor}` | 用作锚点 id；`#` / `##` 在站点模式下由导航接管 |
+| 图片尺寸 | `![图](a.png){width=60%}` | 输出 `style="width:…"`，`{w=}` 同义 |
+| Emoji 短码 | `:rocket:` `:white_check_mark:` | 查表替换；表外短码原样保留 |
+| 原生折叠块 | `<details><summary>标题</summary>…</details>` | 内部的 Markdown 照常渲染，样式复用 `collapse` |
+| 自动目录 | 单独一行 `[TOC]` 或 `[[toc]]` | 用整篇章标题生成目录卡，点击切章 |
 
 ### 17.7 组件文案的中英切换
 
