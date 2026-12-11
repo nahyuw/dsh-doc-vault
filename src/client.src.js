@@ -1081,7 +1081,7 @@ window.__ModuleLoader__.load({
 		 */
 		function auditBodyStyles(root) {
 			if (!root || !root.querySelectorAll) return [];
-			const KNOWN = /\b(table|codeblock|figure|fig-|callout|toc|co-|collapse|cards|card\b|card-|quiz|qa-|q-|codeblock-head|pre|code|ch-meta|stats|st\b|hero|ng-|nd-|edge\b|steps|step\b|tabs|tab-|digest|entry|timeline|img\b|dl\b|kb-)/;
+			const KNOWN = /\b(table|codeblock|figure|fig-|callout|toc|co-|collapse|cards|card\b|card-|quiz|qa\b|qa-|q-|codeblock-head|pre|code|ch-meta|stats|st\b|hero|ng-|nd-|edge\b|steps|step\b|tabs|tab-|digest|entry|timeline|footnotes|fn-|mermaid-|img\b|dl\b|kb-)/;
 			const found = [];
 			const nodes = root.querySelectorAll(".kb-doc *");
 			for (let i = 0; i < nodes.length; i++) {
