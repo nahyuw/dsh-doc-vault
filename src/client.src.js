@@ -4145,7 +4145,7 @@ window.__ModuleLoader__.load({
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
-			}, [doc, docPrefix, docIsMarkdown]);
+			}, [doc, docPrefix, docIsMarkdown, uiLang, docFootnotes, renderLabels]);
 
 			/* ---- HTML mode: split on `#`, then collapse on `##` ---- */
 			const sections = useMemo(() => {
@@ -4201,7 +4201,7 @@ window.__ModuleLoader__.load({
 						},
 					];
 				}
-			}, [doc, docPrefix, docIsMarkdown]);
+			}, [doc, docPrefix, docIsMarkdown, uiLang, docFootnotes, renderLabels]);
 
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);
