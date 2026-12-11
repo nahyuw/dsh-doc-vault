@@ -1764,3 +1764,91 @@ td code {
 .codeblock .dl { display: block; }
 .codeblock .dl.add { background: var(--ok-dim); color: var(--ok); }
 .codeblock .dl.del { background: var(--danger-dim); color: var(--danger); }
+
+
+/* ============================================================
+   纯 Markdown 呈现增强
+   ============================================================ */
+
+/* 正文小标题的锚点，悬停才出现 */
+.hd-anchor {
+	margin-left: 0.35em;
+	color: var(--fg-3);
+	text-decoration: none;
+	font-weight: 400;
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+
+.hd-anchor:hover,
+.hd-anchor:focus {
+	opacity: 1;
+	color: var(--accent);
+}
+
+h4:hover .hd-anchor,
+h5:hover .hd-anchor,
+h6:hover .hd-anchor {
+	opacity: 1;
+}
+
+/* 行内语义 */
+kbd {
+	display: inline-block;
+	padding: 1px 6px;
+	border: 1px solid var(--bg-4);
+	border-bottom-width: 2px;
+	border-radius: 4px;
+	background: var(--bg-1);
+	font-family: var(--font-mono);
+	font-size: 0.86em;
+	line-height: 1.5;
+	white-space: nowrap;
+}
+
+mark {
+	padding: 0 2px;
+	border-radius: 2px;
+	background: rgba(255, 205, 92, 0.35);
+	color: inherit;
+}
+
+del {
+	color: var(--fg-2);
+}
+
+figure {
+	margin: 18px 0;
+}
+
+figcaption {
+	margin-top: 8px;
+	color: var(--fg-3);
+	font-size: 12.5px;
+	line-height: 1.6;
+	text-align: center;
+}
+
+/* 任务列表 */
+li:has(> input[type="checkbox"]) {
+	list-style: none;
+}
+
+li > input[type="checkbox"] {
+	width: 13px;
+	height: 13px;
+	margin: 0 7px 0 0;
+	vertical-align: -1px;
+	accent-color: var(--accent);
+}
+
+li:has(> input[type="checkbox"]:checked) {
+	color: var(--fg-3);
+	text-decoration: line-through;
+	text-decoration-color: var(--bg-4);
+}
+
+/* 表格斑马纹 */
+.table-wrap tbody tr:nth-child(even) td {
+	background: rgba(0, 0, 0, 0.015);
+}

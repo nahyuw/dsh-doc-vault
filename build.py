@@ -52,11 +52,17 @@ KEEP_PREFIXES = [
     ".ng-", ".nd-", ".edge", ".arrow", ".quiz", ".ans", ".collapse", ".cards",
     ".hero", ".stats", ".eyebrow", ".toc", ".card",
     ".steps", ".step", ".tabs", ".tab-", ".digest", ".entry", ".timeline",
-    ".img", ".dl",
+    ".img", ".dl", ".hd-anchor", ".table-wrap",
 ]
 
 # 这些单字符类名只在小范围内使用，允许保留
 KEEP_EXACT = {".q", ".n", ".l", ".sub"}
+
+# 纯元素选择器：表格、引用、行内语义标签。它们只在 .kb-doc 内部生效。
+KEEP_TAGS = {
+    "kbd", "mark", "del", "figure", "figcaption",
+    "li", "input", "h4", "h5", "h6",
+}
 
 
 def read(path):
@@ -152,7 +158,12 @@ def build_css():
         for part in parts:
             head = part.split()[0] if part.split() else ""
             head = head.lstrip(">+~ ")
-            if head in KEEP_EXACT or any(head.startswith(p) for p in KEEP_PREFIXES):
+            tag = re.match(r"^[a-z][a-z0-9]*", head)
+            if (
+                head in KEEP_EXACT
+                or (tag and tag.group(0) in KEEP_TAGS)
+                or any(head.startswith(p) for p in KEEP_PREFIXES)
+            ):
                 keep.append(part)
         if not keep:
             continue
