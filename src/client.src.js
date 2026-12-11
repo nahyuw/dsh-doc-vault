@@ -243,6 +243,7 @@ window.__ModuleLoader__.load({
 		const CONTAINER_TAGS = [
 			"hero", "stats", "toc", "callout", "collapse", "quiz",
 			"figure", "cards", "answer",
+			"steps", "tabs", "digest", "entry", "timeline",
 		];
 
 		/**

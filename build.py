@@ -51,6 +51,8 @@ KEEP_PREFIXES = [
     ".ch-meta", ".codeblock", ".callout", ".table-wrap", ".figure", ".fig-",
     ".ng-", ".nd-", ".edge", ".arrow", ".quiz", ".ans", ".collapse", ".cards",
     ".hero", ".stats", ".eyebrow", ".toc", ".card",
+    ".steps", ".step", ".tabs", ".tab-", ".digest", ".entry", ".timeline",
+    ".img", ".dl",
 ]
 
 # 这些单字符类名只在小范围内使用，允许保留

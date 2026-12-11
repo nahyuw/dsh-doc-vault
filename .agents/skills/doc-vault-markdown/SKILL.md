@@ -110,6 +110,11 @@ label: Ch.10 Extension API 全表
 | `cards` | 卡片组 |
 | `quiz` + `answer` | 自测题与答案 |
 | `figure` + `node` + `edges` | 可点击的架构图谱 |
+| `steps` | 分步操作，步骤用 `###` |
+| `tabs` | 多语言代码组，按顺序配对围栏 |
+| `digest` | 要点速览列表 |
+| `entry` | 带来源 / 时间 / 标签的条目卡 |
+| `timeline` | 时间轴 |
 
 ## 公式
 
