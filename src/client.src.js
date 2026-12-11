@@ -4033,27 +4033,6 @@ window.__ModuleLoader__.load({
 				}
 			}, [committing, refresh, loadFile, t]);
 
-			// 脚注定义可以放在文档任意位置，而 Site 模式按章节分别渲染，
-			// 所以整篇的定义先收集好，再随每段一起交给渲染器。
-			const docFootnotes = useMemo(() => {
-				if (!doc || !docIsMarkdown) return [];
-				const lines = String(doc.content || "").split("\n");
-				const defs = [];
-				for (let i = 0; i < lines.length; i += 1) {
-					const m = /^\s*\[\^([^\]]+)\]:\s*(.*)$/.exec(lines[i]);
-					if (!m) continue;
-					let text = m[2];
-					let j = i + 1;
-					while (j < lines.length && /^(?:\s{2,}|\t)/.test(lines[j])) {
-						text += " " + lines[j].trim();
-						j += 1;
-					}
-					defs.push({ id: m[1], text });
-					i = j - 1;
-				}
-				return defs;
-			}, [doc, docIsMarkdown]);
-
 			// A stable prefix keeps generated ids unique inside one document.
 			const docPrefix = useMemo(
 				() => "kb-" + String((doc && doc.name) || "doc").replace(/[^\w]/g, ""),
@@ -4074,6 +4053,27 @@ window.__ModuleLoader__.load({
 				[doc, docIsMarkdown]
 			);
 			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
+
+			// 脚注定义可以放在文档任意位置，而 Site 模式按章节分别渲染，
+			// 所以整篇的定义先收集好，再随每段一起交给渲染器。
+			const docFootnotes = useMemo(() => {
+				if (!doc || !docIsMarkdown) return [];
+				const lines = String(doc.content || "").split("\n");
+				const defs = [];
+				for (let i = 0; i < lines.length; i += 1) {
+					const m = /^\s*\[\^([^\]]+)\]:\s*(.*)$/.exec(lines[i]);
+					if (!m) continue;
+					let text = m[2];
+					let j = i + 1;
+					while (j < lines.length && /^(?:\s{2,}|\t)/.test(lines[j])) {
+						text += " " + lines[j].trim();
+						j += 1;
+					}
+					defs.push({ id: m[1], text });
+					i = j - 1;
+				}
+				return defs;
+			}, [doc, docIsMarkdown]);
 
 			/* ---- Markdown mode: a plain preview, our tags removed ---- */
 			const markdownHtml = useMemo(() => {
