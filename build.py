@@ -53,6 +53,7 @@ KEEP_PREFIXES = [
     ".hero", ".stats", ".eyebrow", ".toc", ".card",
     ".steps", ".step", ".tabs", ".tab-", ".digest", ".entry", ".timeline",
     ".img", ".dl", ".hd-anchor", ".table-wrap",
+    ".footnotes", ".fn-",
 ]
 
 # 这些单字符类名只在小范围内使用，允许保留

@@ -1853,3 +1853,55 @@ li:has(> input[type="checkbox"]:checked) {
 .table-wrap tbody tr:nth-child(even) td {
 	background: rgba(0, 0, 0, 0.015);
 }
+
+/* ---------------- 脚注 ---------------- */
+.footnotes {
+	margin: 28px 0 0;
+	padding-top: 14px;
+	border-top: 1px solid var(--bg-4);
+	color: var(--fg-2);
+	font-size: 13px;
+}
+
+.fn-title {
+	margin-bottom: 6px;
+	color: var(--fg-3);
+	font: 600 11.5px/1.4 var(--font-mono);
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.footnotes ol {
+	margin: 0;
+	padding-left: 18px;
+}
+
+.footnotes li {
+	margin: 4px 0;
+	line-height: 1.7;
+}
+
+.fn-ref {
+	margin-left: 1px;
+	font-size: 0.76em;
+	line-height: 0;
+	vertical-align: super;
+}
+
+.fn-ref a {
+	color: var(--accent-2);
+	font-weight: 600;
+	text-decoration: none;
+	border-bottom: 0;
+}
+
+.fn-back {
+	margin-left: 5px;
+	color: var(--fg-3);
+	text-decoration: none;
+	border-bottom: 0;
+}
+
+.fn-back:hover {
+	color: var(--accent);
+}

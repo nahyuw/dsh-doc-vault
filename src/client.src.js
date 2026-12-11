@@ -3657,6 +3657,8 @@ window.__ModuleLoader__.load({
 			const [tree, setTree] = useState(null);
 			const [cssOk, setCssOk] = useState(true);
 			const [styleAudit, setStyleAudit] = useState([]);
+			// 阅读进度（0–1）：0 表示还在顶部，1 表示已经到底。
+			const [readPct, setReadPct] = useState(0);
 			const [config, setConfig] = useState(null);
 			const [doc, setDoc] = useState(null);
 			const [docError, setDocError] = useState(null);
@@ -3687,6 +3689,7 @@ window.__ModuleLoader__.load({
 			const workListRef = useRef(null);
 
 			const viewRef = useRef(null);
+			const progressRaf = useRef(0);
 			// The position to apply once the document's sections exist.
 			const pendingPosition = useRef(null);
 			const menuRef = useRef(null);
@@ -4030,6 +4033,27 @@ window.__ModuleLoader__.load({
 				}
 			}, [committing, refresh, loadFile, t]);
 
+			// 脚注定义可以放在文档任意位置，而 Site 模式按章节分别渲染，
+			// 所以整篇的定义先收集好，再随每段一起交给渲染器。
+			const docFootnotes = useMemo(() => {
+				if (!doc || !docIsMarkdown) return [];
+				const lines = String(doc.content || "").split("\n");
+				const defs = [];
+				for (let i = 0; i < lines.length; i += 1) {
+					const m = /^\s*\[\^([^\]]+)\]:\s*(.*)$/.exec(lines[i]);
+					if (!m) continue;
+					let text = m[2];
+					let j = i + 1;
+					while (j < lines.length && /^(?:\s{2,}|\t)/.test(lines[j])) {
+						text += " " + lines[j].trim();
+						j += 1;
+					}
+					defs.push({ id: m[1], text });
+					i = j - 1;
+				}
+				return defs;
+			}, [doc, docIsMarkdown]);
+
 			// A stable prefix keeps generated ids unique inside one document.
 			const docPrefix = useMemo(
 				() => "kb-" + String((doc && doc.name) || "doc").replace(/[^\w]/g, ""),
@@ -4094,6 +4118,7 @@ window.__ModuleLoader__.load({
 							html: mdRenderSite(sanitizeFigureLines(block.lines).join("\n"), {
 								prefix: docPrefix + "-s" + index + "b" + blockIndex,
 								pid: docPrefix + "-s" + index + "b" + blockIndex,
+								footnotes: docFootnotes,
 							}),
 						}));
 
@@ -4385,6 +4410,10 @@ window.__ModuleLoader__.load({
 			}, [activeSection, sectionIndex, coverIndex]);
 
 			useEffect(() => {
+				setReadPct(0);
+			}, [doc, shownMode]);
+
+			useEffect(() => {
 				if (shownMode === "html") {
 					requestAnimationFrame(() => {
 						initNodeGraphs(viewRef.current);
@@ -4573,6 +4602,31 @@ window.__ModuleLoader__.load({
 			return h(
 				"div",
 				{ className: "kb-root", ref: attachStyles },
+				h(
+					"div",
+					{ className: "kb-progress", "data-on": readPct > 0.002 ? "1" : undefined },
+					h("div", {
+						className: "kb-progress-bar",
+						style: { width: (readPct * 100).toFixed(2) + "%" },
+					})
+				),
+				h(
+					"button",
+					{
+						type: "button",
+						className: "kb-top",
+						title: "回到顶部",
+						"aria-label": "回到顶部",
+						"data-show": readPct > 0.08 ? "1" : undefined,
+						onClick: () => {
+							const el = viewRef.current;
+							if (!el) return;
+							if (typeof el.scrollTo === "function") el.scrollTo({ top: 0, behavior: "smooth" });
+							else el.scrollTop = 0;
+						},
+					},
+					"\u2191"
+				),
 				h(
 					"header",
 					{ className: "kb-head" },
@@ -4827,6 +4881,14 @@ window.__ModuleLoader__.load({
 							const root = e.currentTarget;
 							view.scrollTop = root.scrollTop;
 							rememberPosition(view.file, { scrollTop: root.scrollTop });
+							if (!progressRaf.current) {
+								progressRaf.current = requestAnimationFrame(() => {
+									progressRaf.current = 0;
+									const el = viewRef.current;
+									const max = el ? el.scrollHeight - el.clientHeight : 0;
+									setReadPct(el && max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0);
+								});
+							}
 							if (ctxMenu) setCtxMenu(null);
 							if (shownMode !== "html") return;
 							// One outline update per frame; a raw handler fires far
