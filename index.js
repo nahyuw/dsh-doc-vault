@@ -483,6 +483,8 @@ function readSettings(config) {
     },
     repo: { url, auth },
     refresh: { interval },
+    // 组件文案的语言：zh 中文（默认）、en 英文。只影响渲染出的固定文案。
+    lang: raw.lang === 'en' ? 'en' : 'zh',
   }
 }
 
@@ -3581,6 +3583,7 @@ export function apply(ctx, initialConfig) {
       local: settings.local,
       repo: settings.repo,
       refresh: settings.refresh,
+      lang: settings.lang,
       token: { configured: Boolean(token), hint: maskToken(token) },
       key,
       check:
@@ -3782,6 +3785,7 @@ export function apply(ctx, initialConfig) {
       local: body.local !== undefined ? body.local : settings.local,
       repo: body.repo !== undefined ? body.repo : settings.repo,
       refresh: body.refresh !== undefined ? body.refresh : settings.refresh,
+      lang: body.lang === 'en' ? 'en' : body.lang === 'zh' ? 'zh' : settings.lang,
     })
 
     // Settings are saved whatever they currently say: a half-filled source is a

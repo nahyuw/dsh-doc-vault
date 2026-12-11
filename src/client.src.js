@@ -344,7 +344,8 @@ window.__ModuleLoader__.load({
 		}
 
 		/** The metadata header shown above a document's body. */
-		function frontmatterHtml(meta, withTitle) {
+		function frontmatterHtml(meta, withTitle, lang) {
+			const en = lang === "en";
 			if (!meta) return "";
 			const esc = (v) => PiMD.esc(String(v == null ? "" : v));
 			const parts = [];
@@ -360,8 +361,8 @@ window.__ModuleLoader__.load({
 			}
 			const gauges = [];
 			if (meta.genre) gauges.push(esc(meta.genre));
-			if (meta.created) gauges.push("创建 " + esc(meta.created));
-			if (meta.updated) gauges.push("更新 " + esc(meta.updated));
+			if (meta.created) gauges.push((en ? "Created " : "创建 ") + esc(meta.created));
+			if (meta.updated) gauges.push((en ? "Updated " : "更新 ") + esc(meta.updated));
 			if (gauges.length) parts.push('<div class="kb-meta-line">' + gauges.join(" · ") + "</div>");
 			if (meta.scope) {
 				const flat = String(meta.scope).replace(/\s+/g, " ").trim();
@@ -486,7 +487,8 @@ window.__ModuleLoader__.load({
 				const match = !inFence && new RegExp("^" + marker + "\\s+(.+)$").exec(line);
 				if (match) {
 					if (current.title || current.lines.join("").trim()) parts.push(current);
-					current = { title: match[1].trim(), lines: [] };
+					// 标题可以带 {#id}：先去掉，免得上左栏与折叠块标题里出现花括号
+					current = { title: match[1].trim().replace(/\s*\{#[\w-]+\}$/, ""), lines: [] };
 					continue;
 				}
 
@@ -1391,6 +1393,7 @@ window.__ModuleLoader__.load({
 							local: out.local || next.local,
 							repo: out.repo || next.repo,
 							refresh: out.refresh || next.refresh,
+							lang: out.lang || next.lang || "zh",
 						});
 						setKeyInfo(out.key || keyInfo);
 						if (out.token) setTokenInfo(out.token);
@@ -1713,6 +1716,29 @@ window.__ModuleLoader__.load({
 									["120", t("refresh120")],
 								].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
 							)
+						)
+					),
+
+
+					row(
+						t("langHeading"),
+						t("langDesc"),
+						h(
+							"select",
+							{
+								className: "kb-input kb-select",
+								value: cfg.lang || "zh",
+								disabled: Boolean(busy),
+								onChange: (e) => {
+									const next = { ...cfg, lang: e.target.value };
+									setCfg(next);
+									void persist(next);
+								},
+							},
+							[
+								["zh", t("langZh")],
+								["en", t("langEn")],
+							].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
 						)
 					),
 
@@ -4054,6 +4080,33 @@ window.__ModuleLoader__.load({
 			);
 			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
 
+			// 组件固定文案的语言：只影响渲染结果，不改写作语法。
+			const uiLang = (config && config.lang) || "zh";
+			const renderLabels = useMemo(
+				() =>
+					uiLang === "en"
+						? {
+								concept: "◈ Concept",
+								trap: "⚠ Pitfall",
+								practice: "✓ Practice",
+								note: "· Note",
+								deep: "◆ Deep dive",
+								evidence: "◈ Fact",
+								claim: "✓ Self-reported",
+								relay: "· Second-hand",
+								inference: "◆ Inferred",
+								fallback: "· Note",
+								copy: "Copy",
+								toc: "Contents",
+								expand: "Expand",
+								figureHint: "Click a node to expand",
+								footnotes: "Notes",
+								fnBack: "Back to reference",
+						  }
+						: null,
+				[uiLang]
+			);
+
 			// 脚注定义可以放在文档任意位置，而 Site 模式按章节分别渲染，
 			// 所以整篇的定义先收集好，再随每段一起交给渲染器。
 			const docFootnotes = useMemo(() => {
@@ -4086,7 +4139,7 @@ window.__ModuleLoader__.load({
 					// Not PiMD: that one demotes headings and rewrites the opening
 					// quote, which is wrong for a faithful Markdown preview.
 					return (
-						frontmatterHtml(parseFrontmatter(doc.content), true) +
+						frontmatterHtml(parseFrontmatter(doc.content), true, uiLang) +
 						mdRenderPlain(collected.lines.join("\n"), collected.refs)
 					);
 				} catch (e) {
@@ -4119,6 +4172,7 @@ window.__ModuleLoader__.load({
 								prefix: docPrefix + "-s" + index + "b" + blockIndex,
 								pid: docPrefix + "-s" + index + "b" + blockIndex,
 								footnotes: docFootnotes,
+								labels: renderLabels,
 							}),
 						}));
 
@@ -4615,8 +4669,8 @@ window.__ModuleLoader__.load({
 					{
 						type: "button",
 						className: "kb-top",
-						title: "回到顶部",
-						"aria-label": "回到顶部",
+						title: uiLang === "en" ? "Back to top" : "回到顶部",
+						"aria-label": uiLang === "en" ? "Back to top" : "回到顶部",
 						"data-show": readPct > 0.08 ? "1" : undefined,
 						onClick: () => {
 							const el = viewRef.current;
@@ -5451,6 +5505,10 @@ window.__ModuleLoader__.load({
 				modeHint_raw: "文件原始内容，包含自定义标签",
 				modeOnlyRaw: "非 Markdown 文件只支持 RAW 模式",
 				binaryNotice: "这是二进制文件（{size}），文档站只预览文本内容。",
+				langHeading: "渲染语言",
+				langDesc: "只影响组件里的固定文案（提示框标题、复制、目录、注释等），不改写作语法。",
+				langZh: "中文",
+				langEn: "English",
 				refreshHeading: "自动刷新",
 				refreshDesc: "后台定时检查远端是否有新提交，发现更新才拉取内容。手动刷新始终可用。",
 				refreshDescDeployKey:
@@ -5686,6 +5744,10 @@ window.__ModuleLoader__.load({
 				modeHint_raw: "The file exactly as it is on disk, tags included",
 				modeOnlyRaw: "Only RAW mode is available for non-Markdown files",
 				binaryNotice: "This is a binary file ({size}); Doc Vault previews text content only.",
+				langHeading: "Render language",
+				langDesc: "Affects built-in labels only (callout titles, copy, contents, notes); authoring syntax is unchanged.",
+				langZh: "中文",
+				langEn: "English",
 				refreshHeading: "Auto refresh",
 				refreshDesc: "Checks the remote for a new commit in the background and only fetches when it moved. Manual refresh always works.",
 				refreshDescDeployKey:
