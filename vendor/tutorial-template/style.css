@@ -1263,71 +1263,72 @@ td code {
 	padding: 2px 16px 12px;
 }
 
-.quiz-body .q {
-	margin: 13px 0 0;
-	font-size: 14.3px;
+.quiz-body details.qa {
+	margin: 9px 0 0;
+	border: 1px solid var(--bg-4);
+	border-radius: 8px;
+	background: var(--bg-1);
+	overflow: hidden;
+}
+
+.quiz-body details.qa > summary {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 11px 14px;
+	border-radius: 7px;
 	color: var(--fg-0);
+	font-size: 14.3px;
 	font-weight: 600;
-}
-
-.quiz-body details.ans {
-	margin: 8px 0 0;
-	background: transparent;
-	border: 0;
-	border-radius: 0;
-	overflow: visible;
-}
-
-.quiz-body details.ans .collapse-body {
-	margin-top: 8px;
-	padding: 2px 0 0 12px;
-	border-top: 0;
-	border-left: 2px solid var(--bg-4);
-}
-
-.quiz-body details.ans > summary {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	margin: 0 0 8px;
-	padding: 4px 10px 4px 8px;
-	width: auto;
-	border: 1px solid var(--accent-line);
-	border-radius: 999px;
-	background: var(--accent-dim);
-	color: var(--accent-2);
-	font-size: 12px;
-	font-weight: 500;
-	font-family: var(--font-mono);
+	line-height: 1.6;
 	list-style: none;
 	cursor: pointer;
-	transition: background 0.15s ease, border-color 0.15s ease;
+	user-select: none;
+	transition: background 0.12s ease, color 0.12s ease;
 }
 
-.quiz-body details.ans > summary::-webkit-details-marker {
+.quiz-body details.qa > summary::-webkit-details-marker {
 	display: none;
 }
 
-.quiz-body details.ans > summary::before {
+.quiz-body details.qa > summary::before {
 	content: "▸";
+	margin-top: 0.32em;
+	color: var(--accent);
 	font-size: 11px;
 	line-height: 1;
-	transition: transform 0.15s ease;
+	flex-shrink: 0;
+	transition: transform 0.18s ease;
 }
 
-.quiz-body details.ans[open] > summary::before {
+.quiz-body details.qa[open] > summary::before {
 	transform: rotate(90deg);
 }
 
-.quiz-body details.ans > summary:hover {
+.quiz-body details.qa > summary:hover {
 	background: var(--bg-2);
-	border-color: var(--accent);
 }
 
-.quiz-body details.ans[open] > summary {
-	color: var(--ok);
-	border-color: var(--ok-dim);
-	background: var(--ok-dim);
+.quiz-body details.qa[open] > summary {
+	color: var(--accent-2);
+	background: var(--bg-2);
+	border-radius: 7px 7px 0 0;
+}
+
+.quiz-body details.qa .qa-body {
+	padding: 10px 16px 13px 34px;
+	border-top: 1px solid var(--bg-4);
+	font-size: 14.1px;
+	line-height: 1.75;
+	color: var(--fg-1);
+}
+
+.quiz-body details.qa .qa-body > :first-child {
+	margin-top: 0;
+}
+
+.quiz-body details.qa .qa-body > :last-child {
+	margin-bottom: 0;
 }
 
 /* ============================================================

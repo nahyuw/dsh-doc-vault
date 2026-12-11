@@ -661,7 +661,7 @@ Earendil 官方对 harness 的定义是：*「storage plus the machinery needed 
 
 ## 12. `quiz` — 自测题
 
-一句话：一组「问题 + 点击查看答案」的自测题。
+一句话：一组自测题——**问题的标题本身就是开关**，点它就在原地展开答案。
 
 **参数**
 
@@ -992,7 +992,7 @@ Q2. 批里有 3 个工具，其中 1 个声明 `executionMode: "sequential"`，�
 | `callout` | `div.callout.<kind>` | `.co-title` + 正文 |
 | `collapse` | `details.collapse` | `summary`（+ `.sum-badge`）/ `.collapse-body` |
 | `cards` | `div.cards` | `.card > h5 > .cd` / `.card > p` |
-| `quiz` | `div.quiz` | `.quiz-head` / `.quiz-body > .q` / `details.ans` |
+| `quiz` | `div.quiz` | `.quiz-head` / `.quiz-body > details.qa` / `.qa-body` |
 | `figure` | `div.figure` | `.figure-head`（`.fig-sub` / `.fig-hint`）/ `.figure-body` / `.ng-layer` / `.ng-edges` |
 | `node` | `button.ng-node` | `.ng-dot` / `.ng-tag`；详情 `div.ng-detail > .nd-title` |
 | `edges` | `div.ng-edges` | `.edge > .arrow` |
