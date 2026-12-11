@@ -4886,7 +4886,12 @@ window.__ModuleLoader__.load({
 									progressRaf.current = 0;
 									const el = viewRef.current;
 									const max = el ? el.scrollHeight - el.clientHeight : 0;
-									setReadPct(el && max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0);
+									const next = el && max > 0 ? Math.min(1, Math.max(0, el.scrollTop / max)) : 0;
+									// 每 0.4% 才更新一次：滚动时不必重渲染整块面板。
+									setReadPct((prev) => {
+										if (next === 0 || next === 1) return next;
+										return Math.abs(next - prev) >= 0.004 ? next : prev;
+									});
 								});
 							}
 							if (ctxMenu) setCtxMenu(null);
