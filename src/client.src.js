@@ -229,6 +229,95 @@ window.__ModuleLoader__.load({
 			return restoreMath(PiMD.render(text, options), items);
 		}
 
+		/* ---------------------------------------------------------------
+		   Mermaid：文档里出现 mermaid 围栏时才注入运行时。
+
+		   运行时不进 client.js（3.4MB），由 Host 的 /asset/mermaid.js 提供；
+		   浏览器缓存住，同一台机器只下载一次。
+		   --------------------------------------------------------------- */
+		function loadMermaidRuntime() {
+			if (window.__kbMermaidRuntime) return window.__kbMermaidRuntime;
+			window.__kbMermaidRuntime = new Promise((resolve, reject) => {
+				const script = document.createElement("script");
+				script.src = API + "/asset/mermaid.js";
+				script.async = true;
+				script.onload = () => {
+					try {
+						if (!window.mermaid) throw new Error("mermaid 未注册");
+						window.mermaid.initialize({
+							startOnLoad: false,
+							securityLevel: "strict",
+							theme: "base",
+							fontFamily: "inherit",
+							themeVariables: {
+								primaryColor: "#f4efe7",
+								primaryTextColor: "#2e2a24",
+								primaryBorderColor: "#a9a094",
+								lineColor: "#a9a094",
+								secondaryColor: "#ece5d9",
+								tertiaryColor: "#fffdf9",
+								noteBkgColor: "#ece5d9",
+								noteTextColor: "#2e2a24",
+								fontSize: "14px",
+							},
+						});
+						resolve(window.mermaid);
+					} catch (e) {
+						reject(e);
+					}
+				};
+				script.onerror = () => reject(new Error("mermaid 运行时加载失败"));
+				document.head.appendChild(script);
+			});
+			return window.__kbMermaidRuntime;
+		}
+
+		/** 把页面里的 mermaid 代码块换成图；源码收进折叠块，随时可查。 */
+		async function renderMermaid(root) {
+			if (!root || !root.querySelectorAll) return;
+			const codes = Array.prototype.slice.call(root.querySelectorAll('code[data-lang="mermaid"]'));
+			if (!codes.length) return;
+			let mermaid = null;
+			try {
+				mermaid = await loadMermaidRuntime();
+			} catch (e) {
+				return;
+			}
+			let seq = 0;
+			for (const code of codes) {
+				const block = code.closest ? code.closest(".codeblock") : null;
+				if (!block || block.dataset.mmd === "1") continue;
+				block.dataset.mmd = "1";
+				const source = code.textContent || "";
+				const wrap = document.createElement("div");
+				wrap.className = "mermaid-block";
+				const figure = document.createElement("div");
+				figure.className = "mermaid-figure is-loading";
+				figure.textContent = "正在渲染图表…";
+				wrap.appendChild(figure);
+
+				const details = document.createElement("details");
+				details.className = "mermaid-src";
+				const summary = document.createElement("summary");
+				summary.textContent = "查看源码";
+				details.appendChild(summary);
+				block.parentNode.insertBefore(wrap, block);
+				details.appendChild(block);
+				wrap.appendChild(details);
+
+				try {
+					const id = "kb-mmd-" + Date.now().toString(36) + "-" + seq;
+					seq += 1;
+					const out = await mermaid.render(id, source);
+					figure.innerHTML = out && out.svg ? out.svg : "";
+					figure.className = "mermaid-figure is-ready";
+				} catch (e) {
+					figure.className = "mermaid-figure is-error";
+					figure.textContent = "图表渲染失败：" + (e && e.message ? e.message : e);
+				}
+			}
+		}
+
 		/** Markdown 视图渲染一段 Markdown：同一套公式语法。 */
 		function mdRenderPlain(markdown, refs) {
 			const { text, items } = extractMath(markdown);
@@ -4475,6 +4564,7 @@ window.__ModuleLoader__.load({
 					requestAnimationFrame(() => {
 						initNodeGraphs(viewRef.current);
 						PiMD.initCopy(viewRef.current);
+						void renderMermaid(viewRef.current);
 						setStyleAudit(auditBodyStyles(viewRef.current));
 					});
 				}

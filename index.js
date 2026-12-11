@@ -44,6 +44,8 @@ import { fileURLToPath } from 'node:url'
 const execFileAsync = promisify(execFile)
 
 const ROUTE_PREFIX = '/doc-vault'
+// Mermaid 运行时按需加载：只有文档里出现 mermaid 围栏时页面才会请求它。
+const MERMAID_ASSET = join(dirname(fileURLToPath(import.meta.url)), 'vendor', 'mermaid', 'mermaid.min.js')
 const MARKDOWN_EXT = /\.(md|markdown|mdx)$/i
 const SKIP_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out',
@@ -3634,6 +3636,36 @@ export function apply(ctx, initialConfig) {
     })
   }
 
+  /**
+   * Mermaid 运行时。体积大，所以不进 client.js：页面按需请求一次，
+   * 之后由 Cache-Control 命中浏览器缓存。有 .gz 且客户端接受时直接发压缩版。
+   */
+  async function handleMermaidAsset(req, res) {
+    const wantsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+    let body = null
+    if (wantsGzip) {
+      try {
+        body = await fs.readFile(MERMAID_ASSET + '.gz')
+        res.setHeader('content-encoding', 'gzip')
+      } catch {
+        body = null
+      }
+    }
+    if (!body) {
+      try {
+        body = await fs.readFile(MERMAID_ASSET)
+      } catch {
+        return json(res, 404, { error: 'mermaid 资源缺失' })
+      }
+    }
+    res.statusCode = 200
+    res.setHeader('content-type', 'application/javascript; charset=utf-8')
+    res.setHeader('cache-control', 'public, max-age=604800, immutable')
+    res.setHeader('content-length', String(body.length))
+    if (req.method === 'HEAD') return res.end()
+    return res.end(body)
+  }
+
   async function handleFile(res, url) {
     const requested = url.searchParams.get('path')
     if (!requested) return json(res, 400, { error: '缺少 path' })
@@ -3908,6 +3940,7 @@ export function apply(ctx, initialConfig) {
 
         try {
           if (method === 'GET' || method === 'HEAD') {
+            if (sub === '/asset/mermaid.js') return await handleMermaidAsset(req, res)
             if (sub === '/tree' || sub === '/tree/') return await handleTree(res, url)
             if (sub === '/file' || sub === '/file/') return await handleFile(res, url)
             if (sub === '/models' || sub === '/models/') return json(res, 200, await modelCatalog())

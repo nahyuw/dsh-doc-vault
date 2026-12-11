@@ -1905,3 +1905,56 @@ li:has(> input[type="checkbox"]:checked) {
 .fn-back:hover {
 	color: var(--accent);
 }
+
+/* ---------------- Mermaid 图表 ---------------- */
+.mermaid-block {
+	margin: 20px 0;
+	padding: 16px;
+	border: 1px solid var(--bg-4);
+	border-radius: var(--radius);
+	background: var(--bg-1);
+	overflow-x: auto;
+}
+
+.mermaid-figure {
+	display: flex;
+	justify-content: center;
+}
+
+.mermaid-figure svg {
+	max-width: 100%;
+	height: auto;
+}
+
+.mermaid-figure.is-loading {
+	padding: 10px 0;
+	color: var(--fg-3);
+	font-size: 13px;
+}
+
+.mermaid-figure.is-error {
+	color: var(--danger);
+	font-size: 13px;
+	line-height: 1.6;
+}
+
+.mermaid-src {
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px dashed var(--bg-4);
+}
+
+.mermaid-src > summary {
+	color: var(--fg-3);
+	font-size: 12px;
+	cursor: pointer;
+	list-style: none;
+}
+
+.mermaid-src > summary::-webkit-details-marker {
+	display: none;
+}
+
+.mermaid-src .codeblock {
+	margin: 8px 0 0;
+}
