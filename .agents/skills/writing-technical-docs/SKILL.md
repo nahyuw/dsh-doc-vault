@@ -49,7 +49,8 @@ whenToUse: >-
 - 读者已有目标 → 操作指南 / 参考
 
 四个格子都不落，内容是调研、验证、对比或评测得出的发现 → **调研报告 report**。
-对既有系统做长文拆解 → **开源项目拆解 case-study**。
+对一个项目做长文拆解：以判断为中心 → **调研报告 report**（项目深挖）；以机制为中心、带着读者读源码 → **开源项目拆解 case-study**。
+两者取证都走 `repo-teardown`，骨架都从 `research-report/templates/project-report.md` 起。
 
 另外四类的形状被外部契约定死，不是审美选择：日报/周刊 **digest**、决策记录 **adr**、
 事故复盘 **postmortem**、选型对比 **comparison**。

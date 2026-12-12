@@ -30,7 +30,7 @@
 - **LaTeX 公式直接排版**：`$$…$$` 块级公式与 `$…$` 行内公式交给内置的 KaTeX 排版，KaTeX 随插件离线分发（内联进产物、字体内嵌），不依赖 CDN、不发额外请求。代码围栏与行内代码里的 `$` 不会被当成公式；公式写错只红这一条，不牵连整篇文档
 - **原始 HTML 走白名单**：只放行 `kbd`、`details`、`br` 这类安全标签，事件属性与 `javascript:` 链接一律剥掉
 - **章节导航只来自 Markdown 原生 `#` / `##`**：一级条目 = `#` 标题，二级条目 = `##` 标题并跟随当前章展开；`###` 及更深只作为正文小标题。文件开头的第一个 `#` 是文档标题，不算一章：左栏把它单列在章节列表上方，Site 模式把它渲染成比章节更大的页面大标题。不依赖任何自定义标签。
-- **Finder 风格多级目录选择器**，只显示相对路径；列宽随内容自适应，名字宽度限制在 10–30 个英文字符，放不下的文件名悬停即显示全名。
+- **Finder 风格多级目录选择器**，只显示相对路径；放不下的文件名悬停即显示全名。
 - **阅读进度不丢**：切到别的面板再回来，还在原来那一章、原来那一段的滚动位置；换一篇文档会各记各的。位置存在浏览器本地，重载页面也在。
 - **自动刷新可关**：默认每 30 秒问一次远端 head（可在设置里改 10/30/60/120 秒或关闭），发现新提交才拉取；右上角刷新图标在本地目录 / Access Token 模式下始终可用（Deploy Key 模式下这个位置是提交按钮）。更新过程中保持当前文档打开，扫描/同步的短暂空窗不会把读者踢回空白页。
 - **仓库同步**用浅克隆。默认用 **Access Token** 走 HTTPS：token 存在本机 `~/.dsh-doc-vault/token`（权限 0600），配置里只有认证方式，页面只显示掩码。也可以切回 **Deploy Key**：私钥不离开本机，页面只显示指纹和复制按钮。旧配置没填 token 时会自动回退到 Deploy Key / gh。
@@ -107,18 +107,19 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
 | [docs/RELEASE.md](docs/RELEASE.md) | **发版流程**：改索引、两次提交、常见坑 |
-| [.agents/skills/](.agents/skills/) | 五个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`repo-teardown`（拆解开源项目）、`research-report`（调研主题写成报告）、`paper-guide`（精读论文写成导读） |
+| [.agents/skills/](.agents/skills/) | 六个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`research-report`（调研主题 / 项目深挖写成报告）、`repo-teardown`（下沉源码取证）、`tutorial`（把教程写深）、`paper-guide`（精读论文写成导读） |
 
 ## 装上写作 Skill
 
-`.agents/skills/` 下有五个 DSH Skill：
+`.agents/skills/` 下有六个 DSH Skill：
 
 | Skill | 管什么 |
 |---|---|
 | `writing-technical-docs` | 通用技术写作：体裁判定、组织章节、来源与文体自检。不绑定任何仓库格式。 |
 | `doc-vault-markdown` | 本插件的渲染规范、组件语法，以及已发布仓库的分支 + PR 更新流程。 |
-| `repo-teardown` | 拆解一个 GitHub 仓库并写成一篇解析文章：取证 → 第一性原理 → 架构分章 → 二次开发路线 → 用组件组织阅读体验。**按需加载**：只在用户要「拆解 / 解析某个 repo」时才读。 |
-| `research-report` | 调研一个主题并写成一篇带出处、带判断的报告：立检索问题 → 采集筛选 → 交叉验证 → 报告体裁成文。**按需加载**：只在用户要「调研 / 研究某个主题」时才读。 |
+| `research-report` | 调研一个主题或深挖一个项目，写成带出处、带判断的报告：立检索问题 → 采集筛选 → 交叉验证 → 深度预算与大纲修订 → 四种骨架（速览 / 综述 / 对比 / 项目深挖）成文。**按需加载**：只在用户要「调研 / 研究某个主题 / 深挖某个项目」时才读。 |
+| `repo-teardown` | 下沉到一个 GitHub 仓库的源码里取证：画像卡 → 五方向并行读码 → 架构七问 → 扩展点与二开路线，每条结论带「文件:行号 @ commit」；成文交 `research-report`。**按需加载**：只在要读源码时才读。 |
+| `tutorial` | 把教程写深：先按读者能力倒推步骤，每步一个动作，再用「用 → 看 → 改」讲清内部发生了什么、改个参数会怎样。**按需加载**：只在用户要写教程 / 上手指南时才读。 |
 | `paper-guide` | 精读一篇论文并写成导读：两层结构（初见印象 + 精读对照块）、原文锚点与三色标签、翻译纪律、论文导读的落库约定。**按需加载**：只在用户要「精读 / 导读 / 解析一篇论文」时才读。 |
 
 它们放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录，
@@ -140,6 +141,7 @@ cp -R .agents/skills/writing-technical-docs <你的项目>/.agents/skills/
 cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 cp -R .agents/skills/repo-teardown <你的项目>/.agents/skills/
 cp -R .agents/skills/research-report <你的项目>/.agents/skills/
+cp -R .agents/skills/tutorial <你的项目>/.agents/skills/
 cp -R .agents/skills/paper-guide <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```
