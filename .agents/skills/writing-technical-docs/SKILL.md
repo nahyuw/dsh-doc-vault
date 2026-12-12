@@ -51,7 +51,10 @@ whenToUse: >-
 四个格子都不落，内容是调研、验证、对比或评测得出的发现 → **调研报告 report**。
 对既有系统做长文拆解 → **开源项目拆解 case-study**。
 
-六类的读者、语气、常见形状与失败模式见 `references/genres.md`。
+另外四类的形状被外部契约定死，不是审美选择：日报/周刊 **digest**、决策记录 **adr**、
+事故复盘 **postmortem**、选型对比 **comparison**。
+
+十类的读者、语气、常见形状、语言标志与失败模式见 `references/genres.md`。
 
 ## 第二步：定一个主张
 
@@ -95,6 +98,6 @@ whenToUse: >-
 
 ## 参考
 
-- `references/genres.md` —— 六类文体的读者、语气、常见形状、语言标志、失败模式
+- `references/genres.md` —— 十类文体的读者、语气、常见形状、语言标志、失败模式
 - `references/craft.md` —— 通用文体规则与反例改写
 - `references/evidence.md` —— 证据纪律：来源分级、交叉验证、时效、数字口径（与任务无关，任何要写「我凭什么这么说」的文章都用它）
