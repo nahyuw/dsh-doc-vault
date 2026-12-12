@@ -2260,6 +2260,27 @@ window.__ModuleLoader__.load({
 			return String(path || "").split("/").filter(Boolean);
 		}
 
+		/** Longest name a picker row shows: 30 characters, then an ellipsis. */
+		const PICK_NAME_MAX = 30;
+
+		function clipPickName(name) {
+			const text = String(name == null ? "" : name);
+			const chars = Array.from(text);
+			return chars.length > PICK_NAME_MAX ? chars.slice(0, PICK_NAME_MAX).join("") + "…" : text;
+		}
+
+		/**
+		 * A row shows a clipped name; `data-full` carries the whole one so the
+		 * hover bubble can reveal it even when the clipped text happens to fit.
+		 */
+		function pickNameAttrs(name) {
+			const label = clipPickName(name);
+			return {
+				label,
+				attrs: { className: "kb-pick-name", "data-full": label === String(name) ? undefined : String(name) },
+			};
+		}
+
 		function DirectoryPicker(props) {
 			const { startPath, focusPath, onPickFile, onClose, t, onNewDocument, onRefresh, refreshing } = props;
 
@@ -2380,9 +2401,12 @@ window.__ModuleLoader__.load({
 			const deepest = levels.length ? levels[levels.length - 1] : null;
 
 			/**
-			 * A column is 236px wide, so a long file name is cut off with an
-			 * ellipsis. Hovering or focusing its row floats the full name over
-			 * the columns — but only when the text really is clipped; a bubble
+			 * A column is as wide as its longest entry needs, with the name
+			 * held between 10 and 30 characters: a long file name is cut off
+			 * with an ellipsis (and, for a wide CJK name, by the column's own
+			 * width), while a short one still leaves a readable column.
+			 * Hovering or focusing its row floats the full name over the
+			 * columns — but only when the text really is cut; a bubble
 			 * repeating a name that already fits would only be noise.
 			 *
 			 * The bubble lives in the scrim rather than in the row: a column
@@ -2395,14 +2419,17 @@ window.__ModuleLoader__.load({
 			const showNameTip = useCallback((node) => {
 				const scrim = scrimRef.current;
 				if (!node || !scrim) return;
-				if (node.scrollWidth <= node.clientWidth + 1) {
+				// A name clipped at 30 characters may still fit the column, so
+				// data-full marks it as cut even when nothing overflows.
+				const full = node.getAttribute("data-full");
+				if (!full && node.scrollWidth <= node.clientWidth + 1) {
 					setNameTip(null);
 					return;
 				}
 				const box = scrim.getBoundingClientRect();
 				const rect = node.getBoundingClientRect();
 				setNameTip({
-					text: node.textContent,
+					text: full || node.textContent,
 					left: rect.left - box.left,
 					top: rect.bottom - box.top + 6,
 					anchorTop: rect.top - box.top,
@@ -2455,8 +2482,9 @@ window.__ModuleLoader__.load({
 					"div",
 					{ className: "kb-col", key: "col" + index },
 					level.entries.length
-						? level.entries.map((entry) =>
-								entry.kind === "dir"
+						? level.entries.map((entry) => {
+								const name = pickNameAttrs(entry.name);
+								return entry.kind === "dir"
 									? h(
 											"button",
 											{
@@ -2468,7 +2496,7 @@ window.__ModuleLoader__.load({
 												...nameTipProps,
 											},
 											h("span", { className: "kb-pick-icon" }, "📁"),
-											h("span", { className: "kb-pick-name" }, entry.name),
+											h("span", name.attrs, name.label),
 											h("span", { className: "kb-pick-arrow" }, "›")
 									  )
 									: h(
@@ -2484,14 +2512,14 @@ window.__ModuleLoader__.load({
 												...nameTipProps,
 											},
 											h("span", { className: "kb-pick-icon" }, "📄"),
-											h("span", { className: "kb-pick-name" }, entry.name),
+											h("span", name.attrs, name.label),
 											h(
 												"span",
 												{ className: "kb-pick-size" },
 												Math.max(1, Math.round((entry.size || 0) / 1024)) + " KB"
 											)
 									  )
-						  )
+						  })
 						: h("div", { className: "kb-pick-empty" }, t("noSubdir"))
 				);
 

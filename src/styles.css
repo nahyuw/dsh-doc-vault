@@ -621,8 +621,13 @@
 }
 
 .kb-cols { display: flex; flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; }
+/* Each column hugs its content: a folder of short names stays narrow, a folder
+   of long names grows. The name itself is held between 10 and 30 English
+   characters (10ch / 30ch), so a column is never cramped and one stray long
+   file cannot swallow the panel. */
 .kb-col {
-  flex: 0 0 236px; min-width: 236px; overflow-y: auto; padding: 7px 0;
+  flex: 0 0 auto; width: max-content;
+  overflow-y: auto; padding: 7px 0;
   border-right: 1px solid var(--bg-4);
 }
 .kb-col:last-child { border-right: 0; }
@@ -642,9 +647,18 @@
 .kb-pick-row[data-on="1"] .kb-pick-arrow,
 .kb-pick-row[data-on="1"] .kb-pick-size { color: rgba(255,255,255,.82); }
 .kb-pick-icon { flex: none; font-size: 14px; line-height: 1; }
-.kb-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kb-pick-arrow { flex: none; font-size: 15px; color: var(--fg-3); }
-.kb-pick-size { flex: none; font-size: 10.5px; color: var(--fg-3); }
+/* 10ch is the floor and 30ch the ceiling for a name: short names still leave a
+   readable column, longer ones ellipsize and the hover bubble reveals the
+   whole thing. */
+.kb-pick-name {
+  flex: 1 1 auto; min-width: 10ch; max-width: 30ch;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* The trailing cell (chevron or size) is always flush with the column's right
+   edge: the name grows up to 30ch, and any space left after that cap goes to
+   this auto margin instead of leaving rows ragged. */
+.kb-pick-arrow { flex: none; margin-left: auto; font-size: 15px; color: var(--fg-3); }
+.kb-pick-size { flex: none; margin-left: auto; font-size: 10.5px; color: var(--fg-3); }
 /* Full name of a clipped entry. Rendered in the scrim, not the row, so the
    scrolling columns cannot clip it; JS places it and keeps it inside the panel. */
 .kb-pick-tip {
@@ -664,6 +678,8 @@
 }
 @keyframes kb-tip-in { from { opacity: 0 } to { opacity: 1 } }
 .kb-pick-empty {
+  /* same 10-character floor as a name, so an empty column does not collapse */
+  min-width: 10ch;
   padding: 26px 18px; font-size: 13px; line-height: 1.7;
   color: var(--fg-2);
 }
