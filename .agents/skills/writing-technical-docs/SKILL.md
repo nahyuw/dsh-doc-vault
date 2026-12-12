@@ -102,5 +102,6 @@ whenToUse: >-
 - `references/genres.md` —— 十类文体的读者、语气、常见形状、语言标志、失败模式
 - `templates/adr.md` —— 一页 ADR：状态 / 背景 / 决定 / 后果 / 备选方案
 - `templates/postmortem.md` —— 事故复盘：摘要 / 影响 / 时间线 / 贡献因素 / 行动项
+- `templates/comparison.md` —— 选型矩阵：判据与权重 / 打分矩阵 / 关键依据 / 翻转条件
 - `references/craft.md` —— 通用文体规则与反例改写
 - `references/evidence.md` —— 证据纪律：来源分级、交叉验证、时效、数字口径（与任务无关，任何要写「我凭什么这么说」的文章都用它）
