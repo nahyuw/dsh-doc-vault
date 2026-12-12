@@ -1958,3 +1958,24 @@ li:has(> input[type="checkbox"]:checked) {
 .mermaid-src .codeblock {
 	margin: 8px 0 0;
 }
+
+/* ---------------- 外链视频 ---------------- */
+.video {
+	margin: 20px 0;
+	text-align: center;
+}
+
+.video video {
+	width: 100%;
+	max-width: 860px;
+	border: 1px solid var(--bg-4);
+	border-radius: 8px;
+	background: #000;
+}
+
+.video figcaption {
+	margin-top: 8px;
+	color: var(--fg-3);
+	font-size: 12.5px;
+	line-height: 1.6;
+}

@@ -874,6 +874,8 @@ Nvidia 在 12 月 9 日提交了 8-K[^nvda]。
 | `<details><summary>标题</summary>…</details>` | 原生折叠块，内部 Markdown 照常渲染 |
 | 单独一行 `[TOC]` | 用整篇章标题生成目录卡 |
 | 围栏标 `mermaid` | 渲染成图表（按需加载运行时，约 3.4MB） |
+| `![图](assets/a.png)` | 仓库内的相对路径会被改写成媒体路由，直接显示 |
+| `<!-- video https://… \| poster=… \| caption=… -->` | 外链视频（只接受 http/https） |
 
 **界面文案语言**：设置里的「渲染语言」切中文 / English，只影响组件固定文案，不影响写作。
 

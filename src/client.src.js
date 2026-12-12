@@ -223,6 +223,45 @@ window.__ModuleLoader__.load({
 			return null;
 		}
 
+		/* ---- 本地媒体：把文档里的相对路径改写成 /media?path= ---- */
+		function dirOf(value) {
+			const text = String(value || "").replace(/\\/g, "/");
+			const cut = text.lastIndexOf("/");
+			return cut > 0 ? text.slice(0, cut) : "/";
+		}
+
+		function joinFsPath(base, rel) {
+			const parts = String(base + "/" + rel).split("/");
+			const out = [];
+			for (const part of parts) {
+				if (!part || part === ".") continue;
+				if (part === "..") out.pop();
+				else out.push(part);
+			}
+			const drive = /^[A-Za-z]:$/.test(out[0] || "") ? out.shift() + "/" : "/";
+			return drive + out.join("/");
+		}
+
+		function mediaUrl(src, docPath, rootPath) {
+			const value = String(src || "").trim();
+			if (!value) return src;
+			// 绝对地址、data URI、协议相对、页内锚点：原样保留
+			if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) return value;
+			const clean = value.replace(/\\/g, "/");
+			const abs = clean.startsWith("/")
+				? joinFsPath(rootPath, clean.slice(1))
+				: joinFsPath(dirOf(docPath), clean);
+			return API + "/media?path=" + encodeURIComponent(abs);
+		}
+
+		function rewriteMedia(html, docPath, rootPath) {
+			if (!html || !docPath || !rootPath) return html;
+			return String(html).replace(
+				/(<(?:img|video|source|audio|track)\b[^>]*?\s(?:src|poster)=")([^"]*)(")/g,
+				(m, head, src, tail) => head + mediaUrl(src, docPath, rootPath) + tail
+			);
+		}
+
 		/** 站点视图渲染一段 Markdown：公式先抠出来，排完再补回去。 */
 		function mdRenderSite(markdown, options) {
 			const { text, items } = extractMath(markdown);
@@ -543,6 +582,9 @@ window.__ModuleLoader__.load({
 			// Edge connectors and single-use metadata carry no prose.
 			text = text.replace(/<!--\s*edges\s*-->/g, "");
 			text = text.replace(/<!--\s*meta[\s\S]*?-->/g, "");
+
+			// 视频标记在 Markdown 预览里退化成链接，别让地址丢掉
+			text = text.replace(/<!--\s*video\s+([^\s|>]+)[^>]*-->/g, (m, url) => "[视频](" + url + ")");
 
 			// Any remaining marker of ours.
 			text = text.replace(/<!--\s*(?!\!)[^>]*?-->/g, "");
@@ -4171,6 +4213,8 @@ window.__ModuleLoader__.load({
 
 			// 组件固定文案的语言：只影响渲染结果，不改写作语法。
 			const uiLang = (config && config.lang) || "zh";
+			// 当前来源的根目录：本地媒体按它解析以 / 开头的路径。
+			const rootPath = (config && config.active && config.active.path) || "";
 			const renderLabels = useMemo(
 				() =>
 					uiLang === "en"
@@ -4227,14 +4271,16 @@ window.__ModuleLoader__.load({
 					const collected = mdCollectRefs(String(plain).split("\n"));
 					// Not PiMD: that one demotes headings and rewrites the opening
 					// quote, which is wrong for a faithful Markdown preview.
-					return (
+					return rewriteMedia(
 						frontmatterHtml(parseFrontmatter(doc.content), true, uiLang) +
-						mdRenderPlain(collected.lines.join("\n"), collected.refs)
+							mdRenderPlain(collected.lines.join("\n"), collected.refs),
+						doc.path,
+						rootPath
 					);
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
-			}, [doc, docPrefix, docIsMarkdown, uiLang, docFootnotes, renderLabels]);
+			}, [doc, docPrefix, docIsMarkdown, uiLang, rootPath, docFootnotes, renderLabels]);
 
 			/* ---- HTML mode: split on `#`, then collapse on `##` ---- */
 			const sections = useMemo(() => {
@@ -4259,13 +4305,17 @@ window.__ModuleLoader__.load({
 						}
 						const mapped = blocks.map((block, blockIndex) => ({
 								title: block.title,
-							html: mdRenderSite(sanitizeFigureLines(block.lines).join("\n"), {
-								prefix: docPrefix + "-s" + index + "b" + blockIndex,
-								pid: docPrefix + "-s" + index + "b" + blockIndex,
-								footnotes: docFootnotes,
-								labels: renderLabels,
-								outline,
-							}),
+							html: rewriteMedia(
+								mdRenderSite(sanitizeFigureLines(block.lines).join("\n"), {
+									prefix: docPrefix + "-s" + index + "b" + blockIndex,
+									pid: docPrefix + "-s" + index + "b" + blockIndex,
+									footnotes: docFootnotes,
+									labels: renderLabels,
+									outline,
+								}),
+								doc.path,
+								rootPath
+							),
 						}));
 
 						return {
@@ -4293,7 +4343,7 @@ window.__ModuleLoader__.load({
 						},
 					];
 				}
-			}, [doc, docPrefix, docIsMarkdown, uiLang, docFootnotes, renderLabels]);
+			}, [doc, docPrefix, docIsMarkdown, uiLang, rootPath, docFootnotes, renderLabels]);
 
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);

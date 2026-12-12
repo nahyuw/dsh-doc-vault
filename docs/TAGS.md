@@ -1171,6 +1171,28 @@ pip install dsh
 | 原生折叠块 | `<details><summary>标题</summary>…</details>` | 内部的 Markdown 照常渲染，样式复用 `collapse` |
 | 自动目录 | 单独一行 `[TOC]` 或 `[[toc]]` | 用整篇章标题生成目录卡，点击切章 |
 
+### 17.9 图片与视频
+
+**本地图片**：`![说明](assets/a.png)` 里的相对路径会被改写成 `/doc-vault/media?path=…`，直接读仓库里的文件；`{width=60%}` 指定宽度；以 `/` 开头按来源根目录解析；外链与 data URI 原样保留。GIF 与 SVG 同样走这条路。
+
+**外链视频**：单行标记，只接受 `http(s)`：
+
+```md
+<!-- video https://cdn.example.com/demo.mp4 | poster=https://cdn.example.com/p.jpg | caption=一段演示 -->
+```
+
+| 参数 | 含义 |
+|---|---|
+| 第 1 段（位置） | 视频地址，必须是 `http(s)` |
+| `poster` | 封面图，可选 |
+| `caption` | 图注，可选 |
+
+规则与限制：
+
+- 媒体路由支持 `Range`，视频可以拖动进度、断点续传；单文件上限 200MB。
+- 路径必须落在当前来源内，点开头的目录与 `node_modules` 之类会被拒绝。
+- **仓库不适合存视频**（GitHub 单文件 100MB 上限、LFS 在归档里只剩指针），视频建议外链或放对象存储。
+
 ### 17.8 Mermaid 图表
 
 围栏标成 `mermaid`，内容会被渲染成图（支持 v11 的全部图种：流程、时序、类、状态、ER、甘特、Git 图等）。

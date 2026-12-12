@@ -35,9 +35,9 @@
 
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { promises as fs, readFileSync } from 'node:fs'
+import { createReadStream, promises as fs, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
@@ -46,6 +46,27 @@ const execFileAsync = promisify(execFile)
 const ROUTE_PREFIX = '/doc-vault'
 // Mermaid 运行时按需加载：只有文档里出现 mermaid 围栏时页面才会请求它。
 const MERMAID_ASSET = join(dirname(fileURLToPath(import.meta.url)), 'vendor', 'mermaid', 'mermaid.min.js')
+
+// 文档里引用的本地图片 / 音视频：按扩展名给 Content-Type，超过上限的拒绝。
+const MEDIA_TYPES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.bmp': 'image/bmp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+}
+const MAX_MEDIA_BYTES = 200 * 1024 * 1024
 const MARKDOWN_EXT = /\.(md|markdown|mdx)$/i
 const SKIP_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out',
@@ -3666,6 +3687,89 @@ export function apply(ctx, initialConfig) {
     return res.end(body)
   }
 
+  /**
+   * 文档里的本地媒体：把仓库内的图片 / 音视频按字节流发出去。
+   * 支持 Range，视频才能拖动进度、断点续传。
+   */
+  async function handleMedia(req, res, url) {
+    const requested = url.searchParams.get('path')
+    if (!requested) return json(res, 400, { error: '缺少 path' })
+
+    let target
+    try {
+      target = await fs.realpath(resolve(requested))
+    } catch {
+      return json(res, 404, { error: '文件不存在' })
+    }
+
+    const root = activeRoot(settings)
+    let allowed = false
+    let rel = ''
+    if (root) {
+      try {
+        const rootReal = await fs.realpath(root.path)
+        allowed = isInside(rootReal, target)
+        if (allowed) rel = relative(rootReal, target).split(sep).join('/')
+      } catch {
+        allowed = false
+      }
+    }
+    if (!allowed) return json(res, 403, { error: '路径不在当前来源内' })
+    if (
+      rel.split('/').some((part) => !part || part.startsWith('.') || SKIP_DIRS.has(part.toLowerCase()))
+    ) {
+      return json(res, 403, { error: '该文件不在可浏览范围内' })
+    }
+
+    let stat
+    try {
+      stat = await fs.stat(target)
+    } catch {
+      return json(res, 404, { error: '文件不存在' })
+    }
+    if (!stat.isFile()) return json(res, 400, { error: '这不是一个文件' })
+    if (stat.size > MAX_MEDIA_BYTES) {
+      return json(res, 413, { error: '文件过大', size: stat.size })
+    }
+
+    const type = MEDIA_TYPES[extname(target).toLowerCase()] || 'application/octet-stream'
+    const etag = 'W/"' + stat.size.toString(16) + '-' + Math.round(stat.mtimeMs).toString(16) + '"'
+    res.setHeader('content-type', type)
+    res.setHeader('accept-ranges', 'bytes')
+    res.setHeader('cache-control', 'public, max-age=86400')
+    res.setHeader('etag', etag)
+    if (req.headers['if-none-match'] === etag) {
+      res.statusCode = 304
+      return res.end()
+    }
+
+    const range = String(req.headers.range || '')
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? parseInt(m[1], 10) : stat.size - parseInt(m[2], 10)
+      let end = m[1] && m[2] ? parseInt(m[2], 10) : stat.size - 1
+      if (!m[1] && m[2]) {
+        start = Math.max(0, stat.size - parseInt(m[2], 10))
+        end = stat.size - 1
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= stat.size || start > end) {
+        res.statusCode = 416
+        res.setHeader('content-range', 'bytes */' + stat.size)
+        return res.end()
+      }
+      res.statusCode = 206
+      res.setHeader('content-range', 'bytes ' + start + '-' + end + '/' + stat.size)
+      res.setHeader('content-length', String(end - start + 1))
+      if (req.method === 'HEAD') return res.end()
+      return createReadStream(target, { start, end }).pipe(res)
+    }
+
+    res.statusCode = 200
+    res.setHeader('content-length', String(stat.size))
+    if (req.method === 'HEAD') return res.end()
+    return createReadStream(target).pipe(res)
+  }
+
   async function handleFile(res, url) {
     const requested = url.searchParams.get('path')
     if (!requested) return json(res, 400, { error: '缺少 path' })
@@ -3941,6 +4045,7 @@ export function apply(ctx, initialConfig) {
         try {
           if (method === 'GET' || method === 'HEAD') {
             if (sub === '/asset/mermaid.js') return await handleMermaidAsset(req, res)
+            if (sub === '/media' || sub === '/media/') return await handleMedia(req, res, url)
             if (sub === '/tree' || sub === '/tree/') return await handleTree(res, url)
             if (sub === '/file' || sub === '/file/') return await handleFile(res, url)
             if (sub === '/models' || sub === '/models/') return json(res, 200, await modelCatalog())
